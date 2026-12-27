@@ -174,6 +174,7 @@ export interface Preferences {
   readonly composerEnterBehavior?: ComposerEnterBehavior;
   readonly followUpBehavior?: FollowUpBehavior;
   readonly reviewDefaultSection?: ReviewDefaultSection;
+  readonly reviewOneFile?: boolean;
   /** Unset means off: haptic ticks stay silent until opted in. */
   readonly streamingHapticsEnabled?: boolean;
   /** Unset means on: attached images scale down to 2000px on the longest edge unless turned off. */
@@ -303,6 +304,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     composerEnterBehavior?: ComposerEnterBehavior;
     followUpBehavior?: FollowUpBehavior;
     reviewDefaultSection?: ReviewDefaultSection;
+    reviewOneFile?: boolean;
     streamingHapticsEnabled?: boolean;
     resizeImageAttachments?: boolean;
     language?: string;
@@ -354,6 +356,10 @@ function sanitizePreferences(parsed: Preferences): Preferences {
 
   if (parsed.sharedSlotTab === "pullRequests" || parsed.sharedSlotTab === "issues") {
     preferences.sharedSlotTab = parsed.sharedSlotTab;
+  }
+
+  if (typeof parsed.reviewOneFile === "boolean") {
+    preferences.reviewOneFile = parsed.reviewOneFile;
   }
 
   if (typeof parsed.pullRequestHideTestFiles === "boolean") {

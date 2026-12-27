@@ -21,6 +21,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { ListMessage, TextButton } from "../forge/ForgeUI.tsx";
 import type { ReviewRenderableFile } from "../review/reviewModel.ts";
+import { ReviewFileStatus, useReviewOneFilePreference } from "../review/reviewOneFile.tsx";
 import {
   pullRequestTarget,
   usePullRequestDiff,
@@ -36,6 +37,7 @@ type Rows = {
     readonly file: ReviewRenderableFile;
     readonly viewed: boolean;
     readonly selected: boolean;
+    readonly showStatus: boolean;
   };
   more: { readonly busy: boolean };
   message: { readonly icon: string; readonly title: string; readonly detail: string };
@@ -95,6 +97,7 @@ function FileRow(props: Rows["file"]) {
           </Text>
         ) : null}
       </View>
+      {props.showStatus ? <ReviewFileStatus changeType={file.changeType} /> : null}
       <Text fontSize={13} fontWeight="semibold" color={theme.online}>{`+${file.additions}`}</Text>
       <Text fontSize={13} fontWeight="semibold" color={theme.danger}>{`−${file.deletions}`}</Text>
       {props.viewed ? <Icon name="checkmark.circle.fill" size={17} color={theme.online} /> : null}
@@ -168,9 +171,10 @@ function Summary(props: { readonly text: string }) {
  * or popping between them keeps the same list.
  */
 export interface PullRequestFilesInspector {
-  readonly params: DetailRoutes["PullRequest"];
+  readonly params: DetailRoutes["PullRequestFiles"];
   /** The diff's loaded pages, so a file the list shows is one the diff can scroll to. */
   readonly diff?: ReturnType<typeof usePullRequestDiff>;
+  readonly commitViewed?: ReadonlySet<string> | undefined;
   readonly selectedPath?: string | null;
   readonly onSelectPath?: (path: string) => void;
   readonly hideTests?: boolean;
@@ -192,7 +196,9 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
   );
   const ownDiff = usePullRequestDiff(params);
   const diff = inspector?.diff ?? ownDiff;
-  const viewed = usePullRequestFilesViewed(params, detail);
+  const commitViewed = inspector?.commitViewed;
+  const viewed = usePullRequestFilesViewed(params, params.commit === undefined ? detail : null);
+  const { oneFile } = useReviewOneFilePreference();
   const [ownHideTests, setOwnHideTests] = useState(false);
   const hideTests = inspector?.hideTests ?? ownHideTests;
   const toggleHideTests = inspector?.onToggleHideTests ?? (() => setOwnHideTests((hide) => !hide));
@@ -211,7 +217,8 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
           file: (left, right) =>
             left.data.file === right.data.file &&
             left.data.viewed === right.data.viewed &&
-            left.data.selected === right.data.selected,
+            left.data.selected === right.data.selected &&
+            left.data.showStatus === right.data.showStatus,
           more: (left, right) => left.data.busy === right.data.busy,
           message: (left, right) =>
             left.data.icon === right.data.icon &&
@@ -255,13 +262,14 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
       ]);
       return;
     }
-    const viewedCount = parsed.files.filter((file) => viewed.isViewed(file.path)).length;
+    const isViewed = (path: string) => commitViewed?.has(path) ?? viewed.isViewed(path);
+    const viewedCount = parsed.files.filter((file) => isViewed(file.path)).length;
     const summary = [
       m(
         msg`${plural({ count: parsed.fileCount }, { one: part`${{ count: parsed.fileCount }} file`, other: part`${{ count: parsed.fileCount }} files` })}`,
       ),
       `+${parsed.additions} −${parsed.deletions}`,
-      viewed.supported
+      viewed.supported || commitViewed
         ? m(
             msg`${plural({ count: viewedCount }, { one: part`${{ count: viewedCount }} viewed`, other: part`${{ count: viewedCount }} viewed` })}`,
           )
@@ -286,7 +294,12 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
         items.push({
           type: "file",
           key: file.id,
-          data: { file, viewed: viewed.isViewed(file.path), selected: file.path === selectedPath },
+          data: {
+            file,
+            viewed: isViewed(file.path),
+            selected: file.path === selectedPath,
+            showStatus: oneFile,
+          },
         });
       }
     });
@@ -304,8 +317,10 @@ export function PullRequestFilesScreen(props?: { readonly inspector?: PullReques
     collapsed,
     hideTests,
     selectedPath,
+    oneFile,
     rows,
     viewed,
+    commitViewed,
     m,
   ]);
 

@@ -724,3 +724,65 @@ it("places the plus right after the file count while more diff pages remain", as
   await expect.element(screen.getByText("2+ files", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("0+ / 2+", { exact: true })).toBeVisible();
 });
+
+it("shows one file at a time in the window layout, and loads further pages on demand", async () => {
+  const { environmentId } = setup({ paged: true });
+  mocks.shortPages = true;
+  mocks.holdNextPage = true;
+  const onSelectedCommitChange = vi.fn();
+  const container = document.createElement("div");
+  container.className = "flex h-[700px] w-[1100px]";
+  await using screen = await render(
+    <PullRequestCodeTab
+      layout="window"
+      scrollerRef={() => {}}
+      environmentId={environmentId}
+      reference={detail}
+      detail={{
+        ...detail,
+        changedFiles: 4,
+        commits: [
+          {
+            oid: "abcdef1234567890",
+            messageHeadline: "Add the parser",
+            committedDate: "2026-09-01T00:00:00Z",
+          },
+        ],
+      }}
+      selectedCommitOid={null}
+      onSelectedCommitChange={onSelectedCommitChange}
+      onRefresh={() => {}}
+    />,
+    { container },
+  );
+  const shownFiles = () =>
+    [...container.querySelectorAll("diffs-container")].flatMap(
+      (file) => file.shadowRoot?.querySelector("[data-title]")?.textContent ?? [],
+    );
+  await expect.element(screen.getByRole("button", { name: "Load more files" })).toBeVisible();
+  expect(screen.getByRole("treeitem", { name: "late.test.ts" }).query()).toBeNull();
+  await screen.getByRole("button", { name: "Load more files" }).click();
+  await expect.element(screen.getByRole("treeitem", { name: "late.test.ts" })).toBeVisible();
+  await expect.poll(shownFiles).toEqual(["early-0.ts"]);
+
+  await userEvent.keyboard("j");
+  await expect.poll(shownFiles).toEqual(["late.ts"]);
+  await userEvent.keyboard("k");
+  await expect.poll(shownFiles).toEqual(["early-0.ts"]);
+
+  await screen.getByRole("treeitem", { name: "late.test.ts" }).click();
+  await expect.poll(shownFiles).toEqual(["late.test.ts"]);
+  await userEvent.keyboard("k");
+  await expect.poll(shownFiles).toEqual(["early-1.test.ts"]);
+
+  await screen.getByRole("searchbox", { name: "Filter files" }).fill("late");
+  await userEvent.keyboard("j");
+  await expect.poll(shownFiles).toEqual(["early-1.test.ts"]);
+  await expect
+    .element(screen.getByRole("treeitem", { name: "early-0.ts" }))
+    .not.toBeInTheDocument();
+
+  await screen.getByRole("button", { name: "Commits (1)" }).click();
+  await screen.getByRole("button", { name: /Add the parser/ }).click();
+  expect(onSelectedCommitChange).toHaveBeenCalledWith("abcdef1234567890");
+});

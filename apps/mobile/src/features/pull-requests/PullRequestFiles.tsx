@@ -19,6 +19,7 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { composerPullRequests } from "../../state/pull-requests";
 import { useEnvironmentQuery } from "../../state/query";
+import { ReviewFileStatus, useReviewOneFilePreference } from "../review/reviewOneFile";
 import type { ReviewParsedDiff, ReviewRenderableFile } from "../review/reviewModel";
 import { PR_ROW_ENTER, PR_ROW_EXIT, PR_ROW_LAYOUT } from "./pullRequestAnimations";
 import { PullRequestDiffStats, PullRequestReadStatus } from "./PullRequestPresentation";
@@ -147,6 +148,7 @@ const FileRow = memo(function FileRow(props: {
   readonly viewed: boolean;
   /** Shown under the file name where files aren't grouped by directory. */
   readonly directory?: string;
+  readonly showStatus?: boolean;
   readonly onPress: (path: string) => void;
 }) {
   const { file } = props;
@@ -205,6 +207,7 @@ const FileRow = memo(function FileRow(props: {
           </Text>
         ) : null}
       </View>
+      {props.showStatus ? <ReviewFileStatus changeType={file.changeType} /> : null}
       <PullRequestDiffStats additions={file.additions} deletions={file.deletions} compact />
       {props.viewed ? (
         <SymbolView
@@ -494,6 +497,7 @@ export function PullRequestFilesSheet({ route }: StaticScreenProps<PullRequestDi
   const m = useMessages();
   const files = useChangedFiles(params);
   const { diff, filter, viewed, parsed, loading } = files;
+  const { oneFile } = useReviewOneFilePreference();
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [animationsReady, setAnimationsReady] = useState(false);
   const toggleDirectory = (directory: string) =>
@@ -559,6 +563,7 @@ export function PullRequestFilesSheet({ route }: StaticScreenProps<PullRequestDi
                 <FileRow
                   file={item.file}
                   viewed={viewed.isViewed(item.file.path)}
+                  showStatus={oneFile}
                   onPress={(path) => {
                     requestPullRequestFileJump(navigation.getState()?.routes ?? [], path);
                     navigation.dispatch(

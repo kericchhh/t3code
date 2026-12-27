@@ -43,6 +43,7 @@ import { dockFloatingPreviewInPanel, panelBrowserTabId } from "../preview/agentO
 import type { threadPullRequestPanelTarget } from "../pullRequest/pullRequestDetail.logic";
 import { readLoadedDeviceState } from "../../state/device";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { openDiffWindow } from "../diffWindow/diffWindowStore";
 import { openDeviceSetupDialog } from "./ChatOverlayHosts";
 import { previewEnvironment } from "../../state/preview";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -364,6 +365,10 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     },
     "threadPanel.toggle": () => toggleThreadPanel(),
     "diff.toggle": () => onToggleDiff(),
+    "diff.openWindow": () => {
+      if (!activeThreadRef || !diffAvailable) return false;
+      openDiffWindow(activeThreadRef, "thread");
+    },
   } satisfies ChatShortcutCommands;
 
   return {

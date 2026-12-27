@@ -14,6 +14,7 @@ import diffThemeCss from "~/lib/diffTheme.css?inline";
 import diffLineLabelsCss from "./diffLineLabels.css?inline";
 import { DiffTextSelection } from "./diffTextSelection";
 import styledDiffCodeViewCss from "./styledDiffCodeView.css?inline";
+import statusCss from "./diffWindowStatus.css?inline";
 import { DiffWorkerPoolProvider } from "../DiffWorkerPoolProvider";
 import { isScopedSelectAllEvent } from "../files/fileSurfaceChrome";
 import { isEditableOrSearchTarget } from "../files/sourceSelection";
@@ -63,6 +64,7 @@ type StyledDiffCodeViewProps<LAnnotation> = (
 ) & {
   readonly options?: StyledDiffCodeViewOptions<LAnnotation>;
   readonly viewerRef?: Ref<CodeViewHandle<LAnnotation, undefined>>;
+  readonly windowReader?: boolean;
   readonly unsafeCSSExtra?: string;
 };
 
@@ -71,6 +73,7 @@ export function StyledDiffCodeView<LAnnotation = undefined>({
   viewerRef,
   className,
   unsafeCSSExtra,
+  windowReader = false,
   ...props
 }: StyledDiffCodeViewProps<LAnnotation>) {
   const gt = useGT();
@@ -107,12 +110,17 @@ export function StyledDiffCodeView<LAnnotation = undefined>({
           }
           options={{
             ...options,
+            ...(windowReader
+              ? ({ diffIndicators: "classic", lineDiffType: "word-alt" } as const)
+              : {}),
             onPostRender: (container, instance, phase) => {
               noteLongLines(container);
               if ("fileDiff" in instance) selection.onPostRender(container, instance, phase);
               return onPostRender?.(container, instance, phase);
             },
-            unsafeCSS: unsafeCSSExtra ? codeViewCss + "\n" + unsafeCSSExtra : codeViewCss,
+            unsafeCSS: [codeViewCss, unsafeCSSExtra, windowReader && statusCss]
+              .filter(Boolean)
+              .join("\n"),
             itemMetrics: {
               diffHeaderHeight: 32,
               hunkSeparatorHeight: 24,

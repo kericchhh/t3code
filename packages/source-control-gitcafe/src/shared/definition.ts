@@ -118,6 +118,7 @@ export const definition = defineSourceControl({
   checkoutCommand: ({ number }) => `cafe pr checkout ${number}`,
   changeRequestCloseCommand: /\bcafe\s+(?:pr|stack)\s+(?:merge|close)\b/u,
   authorProfileUrl: () => null,
+  omitsCommitDiffs: true,
   reviewSummaryRequired: () => false,
   checkoutCommandArgument: (input) => CHECKOUT_COMMAND.exec(input)?.[1]?.trim() ?? null,
   isChangeRequestReference: (url) => parsePullRequestUrl(url) !== null,

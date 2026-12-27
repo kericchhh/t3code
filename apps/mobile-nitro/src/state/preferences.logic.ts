@@ -255,6 +255,7 @@ const Preferences = Schema.Struct({
   terminalFontSize: Schema.NullOr(Schema.Number),
   followUpBehavior: FollowUpBehavior,
   reviewDefaultSection: ReviewDefaultSection,
+  reviewOneFile: Schema.Boolean,
   composerEnterBehavior: ComposerEnterBehavior,
   projectGroupingMode: SidebarProjectGroupingMode,
   threadListFilters: ThreadListFilters,
@@ -335,6 +336,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   terminalFontSize: null,
   followUpBehavior: "steer",
   reviewDefaultSection: "branch-range",
+  reviewOneFile: false,
   composerEnterBehavior: "send",
   projectGroupingMode: "repository",
   threadListFilters: { environmentId: null, projectKey: null },
@@ -486,6 +488,7 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.reviewDefaultSection,
       DEFAULT_PREFERENCES.reviewDefaultSection,
     ),
+    reviewOneFile: boolOr(record.reviewOneFile, DEFAULT_PREFERENCES.reviewOneFile),
     composerEnterBehavior: fieldOr(
       ComposerEnterBehavior,
       record.composerEnterBehavior,

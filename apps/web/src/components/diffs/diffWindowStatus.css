@@ -1,0 +1,63 @@
+:host {
+  --trees-git-lane-width-override: 16px;
+  --diffs-gap-style: 1px solid var(--border);
+}
+[data-diff] {
+  --diffs-bg-addition-emphasis: var(
+    --diff-window-emphasis,
+    color-mix(
+      in srgb,
+      var(--diff-addition) calc(22% + var(--appearance-contrast-boost, 0%) / 4),
+      transparent
+    )
+  );
+  --diffs-bg-deletion-emphasis: var(
+    --diff-window-emphasis,
+    color-mix(
+      in srgb,
+      var(--diff-deletion) calc(22% + var(--appearance-contrast-boost, 0%) / 4),
+      transparent
+    )
+  );
+}
+[data-change-icon] use {
+  display: none;
+}
+[data-item-git-status] > [data-item-section="git"] > span,
+[data-diffs-header] [data-change-icon] {
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+  font-size: 0;
+  background: var(--status-mark);
+  color: var(--status-color) !important;
+}
+[data-item-git-status="modified"],
+[data-change-icon="change"] {
+  --status-color: var(--warning-foreground);
+  --status-mark: radial-gradient(circle, currentColor 2px, transparent 2.5px);
+}
+[data-item-git-status="added"],
+[data-item-git-status="untracked"],
+[data-change-icon="new"] {
+  --status-color: var(--diff-addition-foreground);
+  --status-mark:
+    linear-gradient(currentColor 0 0) center / 2px 8px no-repeat,
+    linear-gradient(currentColor 0 0) center / 8px 2px no-repeat;
+}
+[data-item-git-status="deleted"],
+[data-change-icon="deleted"] {
+  --status-color: var(--diff-deletion-foreground);
+  --status-mark: linear-gradient(currentColor 0 0) center / 8px 2px no-repeat;
+}
+[data-item-git-status="renamed"],
+[data-change-icon^="rename"] {
+  --status-color: var(--info-foreground);
+  --status-mark:
+    linear-gradient(45deg, transparent 42%, currentColor 42% 58%, transparent 58%) center / 8px 8px
+      no-repeat,
+    linear-gradient(currentColor 0 0) right 2px top 2px / 6px 1.5px no-repeat,
+    linear-gradient(currentColor 0 0) right 2px top 2px / 1.5px 6px no-repeat;
+}

@@ -31,6 +31,7 @@ import { reviewEnvironment } from "../../state/review";
 import type { MessageResolver } from "../../i18n/messages";
 import {
   filterPullRequestTestFiles,
+  filterReviewToFile,
   shownPatchIndices,
 } from "../pull-requests/pullRequestFileFilters";
 import { useHideTestFilesPreference } from "../pull-requests/usePullRequestFileFilter";
@@ -161,6 +162,7 @@ export function useReviewDiffData(input: {
   readonly repositoryFilter: { readonly folder: string; readonly folders: string } | null;
   /** A file kept even when test files are hidden, as the one a file link opened. */
   readonly includePath?: string | undefined;
+  readonly onlyFile?: { readonly path: string | null } | undefined;
 }) {
   const { draftMessage, draftContext, selectedSection, threadKey } = input;
   const messages = useMessages();
@@ -192,7 +194,8 @@ export function useReviewDiffData(input: {
   );
   const registry = useContext(RegistryContext);
   const { environmentId, cwd } = input;
-  const scope = JSON.stringify([environmentId, cwd, lazySource?.kind, source?.baseRef]);
+  const commitSha = (lazySource?.kind === "commit" ? lazySource.headRef : null) ?? undefined;
+  const scope = JSON.stringify([environmentId, cwd, lazySource?.kind, source?.baseRef, commitSha]);
   const readsGroups =
     useEnvironmentServerConfig(environmentId ?? null)?.environment.capabilities.reviewFileGroups ===
     true;
@@ -222,15 +225,22 @@ export function useReviewDiffData(input: {
             input: {
               cacheKey: scope,
               // Newer preview revisions refresh patches read under an older one.
-              preview: { cwd, sourceKind: lazySource.kind },
+              preview:
+                lazySource.kind === "commit"
+                  ? { cwd, commitSha }
+                  : { cwd, sourceKind: lazySource.kind },
               request: {
                 cwd,
-                ...(lazySource.baseRef ? { baseRef: lazySource.baseRef } : {}),
+                ...(commitSha
+                  ? { commitSha }
+                  : lazySource.baseRef
+                    ? { baseRef: lazySource.baseRef }
+                    : {}),
                 ...(lazySource.mergeBase ? { mergeBase: lazySource.mergeBase } : {}),
               },
             },
           }),
-    [environmentId, cwd, lazySource, scope],
+    [environmentId, cwd, lazySource, scope, commitSha],
   );
   const queries = useMemo(
     () =>
@@ -349,8 +359,18 @@ export function useReviewDiffData(input: {
         ? parsedDiff.fileCount - shownDiff.fileCount
         : 0,
   };
+  const shownFiles = shownDiff.kind === "files" ? shownDiff.files : EMPTY_REVIEW_FILES;
+  const wantedPath = input.onlyFile?.path;
+  const onlyFilePath =
+    input.onlyFile === undefined
+      ? null
+      : ((shownFiles.find((file) => file.path === wantedPath) ?? shownFiles[0])?.path ?? null);
+  const drawnDiff = useMemo(
+    () => filterReviewToFile(shownDiff, onlyFilePath),
+    [shownDiff, onlyFilePath],
+  );
   const nativeReviewDiffData = getCachedNativeReviewDiffData({
-    parsedDiff: fileFilter.parsed,
+    parsedDiff: drawnDiff,
     comments: selectedSectionInlineComments,
     locale,
     resolve: messages,
@@ -374,6 +394,7 @@ export function useReviewDiffData(input: {
     parsedDiff: fileFilter.parsed,
     allFiles: parsedDiff.kind === "files" ? parsedDiff.files : EMPTY_REVIEW_FILES,
     fileFilter,
+    onlyFilePath,
     /** The section's files before the repository filter. */
     sectionFiles:
       sectionDiff.kind === "files"

@@ -1,3 +1,4 @@
+import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
@@ -959,6 +960,18 @@ export function rememberCheckoutIsRepo(
   isRepo: boolean,
 ): void {
   sessionCheckoutIsRepo.set(checkoutIsRepoKey(environmentId, cwd), isRepo);
+}
+
+export function isDiffAvailable(
+  isRepo: boolean | undefined,
+  trackedFolders: number,
+  summaries: readonly ThreadCheckpointSummary[],
+) {
+  return (
+    isRepo !== false ||
+    trackedFolders > 0 ||
+    summaries.some((summary) => summary.repositories !== undefined)
+  );
 }
 
 export function recallCheckoutIsRepo(

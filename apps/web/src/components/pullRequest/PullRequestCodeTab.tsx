@@ -13,7 +13,10 @@ import {
   pullRequestLinkCommit,
   resolvePullRequestAnchorRange,
 } from "@t3tools/shared/pullRequestAnchor";
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import {
+  reviewCommits,
+  sourceControlClients,
+} from "@t3tools/client-runtime/source-control-clients";
 import { textDirection } from "~/textDirection";
 import type {
   CodeViewItem,
@@ -36,6 +39,7 @@ import type {
   PullRequestThreadCommentsResult,
 } from "@t3tools/contracts/pullRequest";
 import {
+  AppWindowIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   Columns2Icon,
@@ -87,7 +91,6 @@ import {
 import { fileDiffRows } from "@t3tools/client-runtime/review-guide-tour";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import { orderDiffFilesForReview } from "@t3tools/client-runtime/diff-file-order";
-import { orderByTime } from "@t3tools/client-runtime/time-order";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import {
   buildFileDiffContentVersion,
@@ -117,6 +120,8 @@ import { useAtomCommand } from "~/state/use-atom-command";
 
 import { ChatMarkdownAssetImage } from "../chat/ChatMarkdownMedia";
 import { DiffPanelLoadingState } from "../DiffPanelShell";
+import { openDiffWindow } from "../diffWindow/diffWindowStore";
+import { PullRequestDiffSidebar } from "../diffWindow/PullRequestDiffSidebar";
 import { useDiffWorkerPool, useDiffWorkerPoolReady } from "../DiffWorkerPoolProvider";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
 import { DiffFileTree } from "../diffs/DiffFileTree";
@@ -486,6 +491,7 @@ function isRemovedLine(fileDiff: FileDiffMetadata, oldLine: number): boolean {
 const foldsByScopeKey = new Map<string, PullRequestDiffFolds>();
 
 function PullRequestCodeTab({
+  layout = "tab",
   scrollerRef,
   environmentId,
   threadRef = null,
@@ -505,6 +511,7 @@ function PullRequestCodeTab({
   revealUrl,
   onRevealSettled,
 }: {
+  layout?: "tab" | "window";
   scrollerRef: (node: HTMLDivElement | null) => void;
   environmentId: EnvironmentId;
   threadRef?: ScopedThreadRef | null;
@@ -528,6 +535,7 @@ function PullRequestCodeTab({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const windowLayout = layout === "window";
   const fixFindingLabel = requestedFixFindingLabel ?? gt`Fix in a thread`;
   const resolvedTheme = useRenderedAppearance();
   const diffThemeName = useDiffThemeName(resolvedTheme);
@@ -557,6 +565,7 @@ function PullRequestCodeTab({
     range: SelectedLineRange;
   } | null>(null);
   const [draft, setDraft] = useState<DraftAnchor | null>(null);
+  const [windowFilePath, setWindowFilePath] = useState<string | null>(null);
   const [threadPending, setThreadPending] = useState(false);
   const [orphansOpen, setOrphansOpen] = useState(false);
   // Scope slices before reset to prevent using a previous pull request's data or cursor.
@@ -581,7 +590,7 @@ function PullRequestCodeTab({
   const setFolds = (update: (current: PullRequestDiffFolds) => PullRequestDiffFolds) =>
     setFoldsState((current) => {
       const next = update(current);
-      foldsByScopeKey.set(scopeKey, next);
+      if (!windowLayout) foldsByScopeKey.set(scopeKey, next);
       return next;
     });
   const foldGroup = (path: string) => {
@@ -597,6 +606,7 @@ function PullRequestCodeTab({
   if (stateScopeKey !== scopeKey) {
     setStateScopeKey(scopeKey);
     setLastViewedFileKey(null);
+    setWindowFilePath(null);
     setDraft(null);
     setSelectedLines(null);
     setFoldsState(foldsByScopeKey.get(scopeKey) ?? EMPTY_PULL_REQUEST_DIFF_FOLDS);
@@ -885,6 +895,18 @@ function PullRequestCodeTab({
     }
   }
   const filePaths = files.map((file) => resolveFileDiffPath(file));
+  const shownFilePath =
+    windowFilePath !== null && filePaths.includes(windowFilePath)
+      ? windowFilePath
+      : (filePaths[0] ?? null);
+  if (
+    windowLayout &&
+    shownFilePath !== null &&
+    shownFilePath !== windowFilePath &&
+    (windowFilePath === null || nextCursor === null)
+  ) {
+    setWindowFilePath(shownFilePath);
+  }
   const omittedFileStats = new Map(
     loadedSlices.flatMap((slice) =>
       slice.omittedFileStats.map((file) => [file.path, file] as const),
@@ -1065,12 +1087,9 @@ function PullRequestCodeTab({
   const items: ReviewDiffItem[] = annotatedFiles.map(
     ({ fileKey, foldKey, path, fileDiff, annotations, annotationsVersion }) => {
       const group = foldGroup(path);
-      const collapsed = isFileDiffCollapsed(
-        foldKey,
-        group.override,
-        group.choices,
-        foldsAsViewed(path),
-      );
+      const collapsed =
+        !windowLayout &&
+        isFileDiffCollapsed(foldKey, group.override, group.choices, foldsAsViewed(path));
       const viewed = isFileViewed(path);
       const stale = isFileViewedStale(path);
       let { additions, deletions } = sourceFileStats.get(fileKey) ?? getDiffLineStat([fileDiff]);
@@ -1095,6 +1114,13 @@ function PullRequestCodeTab({
       };
     },
   );
+  const shownItems = windowLayout
+    ? items.filter((item) => resolveFileDiffPath(item.fileDiff) === shownFilePath)
+    : items;
+  const shownSelectedLines =
+    selectedLines !== null && shownItems.some((item) => item.id === selectedLines.id)
+      ? selectedLines
+      : null;
   const fileKeys = items.map((item) => item.id);
   const collapsedFileKeys = new Set(
     items.filter((item) => item.collapsed === true).map((item) => item.id),
@@ -1112,7 +1138,7 @@ function PullRequestCodeTab({
     setSliceState((previous) => ({ ...previous, cursor: nextCursor }));
   };
   const codeViewScroll = useCodeViewScrollRestore(
-    scopeKey,
+    windowLayout ? null : scopeKey,
     loadedSlices.length > 0 && nextCursor === null,
     canLoadNextSlice ? loadNextSlice : null,
   );
@@ -1166,6 +1192,7 @@ function PullRequestCodeTab({
   const revealFile = (path: string, range?: SelectedLineRange) => {
     const item = items.find((candidate) => resolveFileDiffPath(candidate.fileDiff) === path);
     if (item === undefined) return;
+    if (windowLayout) setWindowFilePath(path);
     codeViewScroll.discard();
     // Record the unfold even when already open, so a Viewed mark that loads later cannot fold it.
     setFoldChoices(path, (current) =>
@@ -1173,6 +1200,15 @@ function PullRequestCodeTab({
     );
     if (range) setSelectedLines({ id: item.id, range });
     codeViewReveal.request(item.id, range);
+  };
+
+  const showWindowFile = (path: string) => {
+    if (canLoadNextSlice && path === filePaths.at(-1)) loadNextSlice();
+    if (draft === null || !draftCommentTexts.get(draft)?.trim()) {
+      setDraft(null);
+      setSelectedLines(null);
+    }
+    revealFile(path);
   };
 
   const toggleAllFiles = () => {
@@ -1189,11 +1225,7 @@ function PullRequestCodeTab({
     );
   };
 
-  const orderedCommits =
-    // GitHub lists a PR's commits oldest first in topological order; committer dates can disagree.
-    detail.provider === "github"
-      ? detail.commits.toReversed()
-      : orderByTime(detail.commits, (commit) => commit.committedDate, true);
+  const orderedCommits = reviewCommits(detail.provider, detail.commits);
 
   const beginComment = (
     range: SelectedLineRange | null,
@@ -1252,7 +1284,7 @@ function PullRequestCodeTab({
 
   // Stable props preserve viewer portals during selection, typing, and review updates.
   const renderCodeViewFooter = () =>
-    nextCursor === null ? null : (
+    windowLayout || nextCursor === null ? null : (
       <div
         ref={sentinelRef}
         className="flex items-center justify-center gap-2 py-2 text-xs text-muted-foreground"
@@ -1272,13 +1304,14 @@ function PullRequestCodeTab({
       </div>
     );
 
-  const renderHeaderPrefix = (item: CodeViewItem<ReviewAnnotationGroup>) => (
-    <FileCollapseToggle
-      fileKey={item.id}
-      collapsed={item.collapsed === true}
-      onToggle={toggleFile}
-    />
-  );
+  const renderHeaderPrefix = (item: CodeViewItem<ReviewAnnotationGroup>) =>
+    windowLayout ? null : (
+      <FileCollapseToggle
+        fileKey={item.id}
+        collapsed={item.collapsed === true}
+        onToggle={toggleFile}
+      />
+    );
 
   const renderHeaderMetadata = (item: CodeViewItem<ReviewAnnotationGroup>) => {
     if (!isReviewDiffItem(item)) return null;
@@ -1882,7 +1915,7 @@ function PullRequestCodeTab({
             <TextWrapIcon className="size-3.5" />
           </SharedTooltipTrigger>
         </div>
-        {fileKeys.length > 0 ? (
+        {!windowLayout && fileKeys.length > 0 ? (
           <SharedTooltipTrigger
             render={
               <Button
@@ -1918,7 +1951,25 @@ function PullRequestCodeTab({
             <FlaskConicalOffIcon className="size-3.5" />
           </SharedTooltipTrigger>
         ) : null}
-        {fileKeys.length > 0 ? (
+        {!windowLayout && threadRef !== null ? (
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                aria-label={gt`Open diff window`}
+                onClick={() =>
+                  openDiffWindow(threadRef, { kind: "pull-request", environmentId, reference })
+                }
+              />
+            }
+            label={gt`Open diff window`}
+          >
+            <AppWindowIcon className="size-3.5" />
+          </SharedTooltipTrigger>
+        ) : null}
+        {!windowLayout && fileKeys.length > 0 ? (
           <SharedTooltipTrigger
             render={
               <Toggle
@@ -2014,23 +2065,75 @@ function PullRequestCodeTab({
     revealLink();
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- retries the reveal as diff pages and viewer items arrive
   }, [revealUrl, pendingLinkPath, canLoadNextSlice, items]);
-  const withToolbar = (body: ReactNode) => (
-    <div className="flex h-full min-h-0 flex-col">
-      {toolbar}
-      {/* Keyed so the diff replaces this node: a reused one keeps focus without its tabIndex. */}
+  const term = changeRequestTermKind(sourceControlClients.get(detail.provider).changeRequest);
+  const fileTreeLabel = gt`${select(
+    { term },
+    {
+      mr: "Merge request",
+      cr: "Change request",
+      other: "Pull request",
+    },
+  )} #${{ number: detail.number }} files`;
+  const fileTreeFooter =
+    nextCursor === null ? null : (
+      <div className="shrink-0 border-t border-border/60 p-2">
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          className="w-full"
+          disabled={diffQuery.isPending}
+          onClick={diffQuery.error !== null ? () => diffQuery.refresh() : loadNextSlice}
+        >
+          {diffQuery.error !== null
+            ? gt`Retry`
+            : diffQuery.isPending
+              ? gt`Loading more files...`
+              : gt`Load more files`}
+        </Button>
+      </div>
+    );
+  const windowSidebar = windowLayout ? (
+    <PullRequestDiffSidebar
+      key="sidebar"
+      commits={orderedCommits}
+      selectedCommitOid={commit}
+      onSelectCommit={onSelectedCommitChange}
+      treeLabel={fileTreeLabel}
+      entries={fileTreeEntries}
+      expansionKey={`window:${scopeKey}`}
+      selectedPath={shownFilePath}
+      onSelectFile={showWindowFile}
+      footer={fileTreeFooter}
+    />
+  ) : null;
+  const withToolbar = (body: ReactNode) => {
+    const status = (
       <div
         key="status"
         ref={scrollerRef}
         tabIndex={-1}
         data-workspace-focus-default
-        className="min-h-0 flex-1 overflow-auto outline-none"
+        className="min-h-0 min-w-0 flex-1 overflow-auto outline-none"
       >
         {body}
       </div>
-    </div>
-  );
+    );
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        {toolbar}
+        {windowSidebar === null ? (
+          status
+        ) : (
+          <div key="diff" className="flex min-h-0 flex-1 overflow-hidden">
+            {windowSidebar}
+            {status}
+          </div>
+        )}
+      </div>
+    );
+  };
 
-  const term = changeRequestTermKind(sourceControlClients.get(detail.provider).changeRequest);
   const diffLoading = (
     <DiffPanelLoadingState
       label={gt`Loading ${select(
@@ -2104,6 +2207,16 @@ function PullRequestCodeTab({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {toolbar}
+      {windowLayout && draft !== null && draft.path !== shownFilePath ? (
+        <div className="flex shrink-0 items-center gap-2 border-b border-border/60 px-4 py-2 text-xs text-muted-foreground">
+          <span dir="ltr" className="truncate">
+            <T>
+              Unfinished comment in <Var>{draft.path}</Var>
+            </T>
+          </span>
+          <InlineButton onClick={() => revealFile(draft.path)}>{gt`Show comment`}</InlineButton>
+        </div>
+      ) : null}
       {orphanFiles.size > 0 ? (
         <div className="shrink-0 border-b border-border/60">
           <Collapsible open={orphansOpen} onOpenChange={setOrphansOpen}>
@@ -2165,7 +2278,8 @@ function PullRequestCodeTab({
           </Collapsible>
         </div>
       ) : null}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div key="diff" className="flex min-h-0 flex-1 overflow-hidden">
+        {windowSidebar}
         <div
           className="relative min-h-0 min-w-0 flex-1"
           aria-keyshortcuts="Space Shift+Space"
@@ -2182,7 +2296,7 @@ function PullRequestCodeTab({
               if (node.hasAttribute("data-viewed-toggle")) return;
               if (node.hasAttribute("data-diffs-header")) {
                 const fileKey = getDiffHeaderFileKey(node);
-                if (fileKey) toggleFile(fileKey);
+                if (fileKey && !windowLayout) toggleFile(fileKey);
                 return;
               }
             }
@@ -2190,6 +2304,7 @@ function PullRequestCodeTab({
         >
           {/* The viewer must own its scroll element to position virtual rows within it. */}
           <StyledDiffCodeView<ReviewAnnotationGroup>
+            windowReader={windowLayout}
             className="@container h-full overflow-auto [scrollbar-gutter:stable]"
             containerRef={(node) => {
               // Pierre sets tabIndex -1 on this root and forwards no data attributes.
@@ -2198,8 +2313,8 @@ function PullRequestCodeTab({
             }}
             viewerRef={attachCodeView}
             onScroll={codeViewScroll.onScroll}
-            items={items}
-            selectedLines={selectedLines}
+            items={shownItems}
+            selectedLines={shownSelectedLines}
             onSelectedLinesChange={setSelectedLines}
             options={diffViewOptions}
             renderCodeViewFooter={renderCodeViewFooter}
@@ -2209,7 +2324,7 @@ function PullRequestCodeTab({
             unsafeCSSExtra={pullRequestCodeTabCss}
           />
         </div>
-        {fileTreeOpen ? (
+        {fileTreeOpen && !windowLayout ? (
           <FileExplorerPane
             resizable
             storageKey="t3code:diff-file-tree-width"
@@ -2219,37 +2334,11 @@ function PullRequestCodeTab({
             resizeLabel={gt`Resize PR Code files`}
           >
             <DiffFileTree
-              ariaLabel={gt`${select(
-                { term },
-                {
-                  mr: "Merge request",
-                  cr: "Change request",
-                  other: "Pull request",
-                },
-              )} #${{ number: detail.number }} files`}
+              ariaLabel={fileTreeLabel}
               entries={fileTreeEntries}
               expansionKey={scopeKey}
               onSelectFile={revealFile}
-              footer={
-                nextCursor === null ? null : (
-                  <div className="shrink-0 border-t border-border/60 p-2">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      className="w-full"
-                      disabled={diffQuery.isPending}
-                      onClick={diffQuery.error !== null ? () => diffQuery.refresh() : loadNextSlice}
-                    >
-                      {diffQuery.error !== null
-                        ? gt`Retry`
-                        : diffQuery.isPending
-                          ? gt`Loading more files...`
-                          : gt`Load more files`}
-                    </Button>
-                  </div>
-                )
-              }
+              footer={fileTreeFooter}
             />
           </FileExplorerPane>
         ) : null}

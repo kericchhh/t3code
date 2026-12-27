@@ -178,6 +178,7 @@ interface AnnotatableCodeViewProps {
   onScroll?: CodeViewProps<DiffCommentAnnotationGroup, undefined>["onScroll"];
   className?: string;
   renderCodeViewFooter?: () => ReactNode;
+  windowReader?: boolean;
   unsafeCSSExtra?: string;
   renderHeaderMetadata?: (fileDiff: FileDiffMetadata) => ReactNode;
   renderHeaderFilenameSuffix: (fileDiff: FileDiffMetadata) => ReactNode;
@@ -210,6 +211,7 @@ export function AnnotatableCodeView({
   onScroll,
   className,
   renderCodeViewFooter,
+  windowReader = false,
   unsafeCSSExtra,
   renderHeaderMetadata,
   renderHeaderFilenameSuffix,
@@ -427,6 +429,7 @@ export function AnnotatableCodeView({
       {...(viewerRef ? { viewerRef } : {})}
       {...(onScroll ? { onScroll } : {})}
       {...(className ? { className } : {})}
+      windowReader={windowReader}
       {...(unsafeCSSExtra ? { unsafeCSSExtra } : {})}
       {...(renderHeaderMetadata
         ? {

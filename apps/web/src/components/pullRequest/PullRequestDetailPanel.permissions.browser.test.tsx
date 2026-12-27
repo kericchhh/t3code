@@ -60,6 +60,7 @@ vi.mock(import("./usePullRequestDetail"), async (original) => ({
     activity: null,
     sharedSummary: shown.detail,
     coreDetail: shown.detail,
+    activityRevalidations: 0,
     detail: shown.detail,
   })) as never,
 }));

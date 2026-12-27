@@ -54,6 +54,7 @@ import {
 import { usePullRequestDiffHighlightFiles } from "./usePullRequestDiffHighlightFiles";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import {
+  StackActions,
   useFocusEffect,
   useNavigation,
   useRoute,
@@ -124,6 +125,9 @@ import {
 } from "../review/nativeReviewDiffAdapter";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { useAppearanceCodeSurface } from "../settings/appearance/useAppearanceCodeSurface";
+import type { ReviewRenderableFile } from "../review/reviewModel";
+import { ReviewFileStepper, useReviewOneFilePreference } from "../review/reviewOneFile";
+import { filterReviewToFile } from "./pullRequestFileFilters";
 import { useNativeReviewDiffBridge } from "../review/useNativeReviewDiffBridge";
 import { pullRequestTimelineRows } from "./PullRequestTimeline";
 import {
@@ -163,6 +167,7 @@ import { usePullRequestEnvironmentFallback } from "./usePullRequestEnvironmentFa
 import { subscribePullRequestFileJump } from "./pullRequestFileJump";
 import {
   pullRequestAuthenticationSettingsProvider,
+  reviewCommits,
   sourceControlClients,
 } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
@@ -1242,6 +1247,8 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
   );
 }
 
+const NO_FILES: ReadonlyArray<ReviewRenderableFile> = [];
+
 type PullRequestFileRouteProps = StaticScreenProps<
   PullRequestDiffParams & {
     readonly path: string;
@@ -1308,7 +1315,23 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
   const { refresh: refreshDetail } = detail;
   useFocusEffect(refreshDetail);
   const { loadMore } = result;
-  const parsed = filter.parsed;
+  const jumpPath = pickedPath ?? linkPath ?? route.params.path;
+  const requestedFile =
+    result.parsed.kind === "files"
+      ? result.parsed.files.find((file) => file.path === jumpPath)
+      : undefined;
+  const { oneFile, toggle: toggleOneFile } = useReviewOneFilePreference();
+  const listedFiles = filter.parsed.kind === "files" ? filter.parsed.files : NO_FILES;
+  const onlyFilePath = !oneFile
+    ? null
+    : listedFiles.some((file) => file.path === jumpPath) ||
+        (jumpPath && !requestedFile && result.nextCursor !== null)
+      ? jumpPath
+      : (listedFiles[0]?.path ?? null);
+  const parsed = useMemo(
+    () => filterReviewToFile(filter.parsed, onlyFilePath),
+    [filter.parsed, onlyFilePath],
+  );
   const [commitViewedPaths, setCommitViewedPaths] = useState<ReadonlySet<string>>(() => new Set());
   const permissions = usePullRequestPermissions(route.params, detail.data);
   const scopeKey = pullRequestReviewKey(route.params);
@@ -1384,11 +1407,6 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
       code: row.content ?? "",
     });
   };
-  const jumpPath = pickedPath ?? linkPath ?? route.params.path;
-  const requestedFile =
-    result.parsed.kind === "files"
-      ? result.parsed.files.find((file) => file.path === jumpPath)
-      : undefined;
   const targetFile =
     data.files.find((file) => file.path === jumpPath) ??
     (linkAnchor?.kind === "diff" && !linkPath
@@ -1500,10 +1518,11 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
     canHighlight: true,
   });
   const [NativeDiffView] = useState(() => resolveNativeReviewDiffView());
+  const atLastLoadedFile = onlyFilePath !== null && listedFiles.at(-1)?.path === onlyFilePath;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests the next page of the paged diff query until the jump target file has loaded
   useEffect(() => {
-    if (!targetFile) loadMore();
-  }, [targetFile, loadMore]);
+    if (!targetFile || atLastLoadedFile) loadMore();
+  }, [targetFile, atLastLoadedFile, loadMore]);
   const lastFileRowIndex = data.rows.findLastIndex((row) => row.kind === "file");
   const lastFileId = data.rows[lastFileRowIndex]?.fileId;
   const lastShownRowIndex =
@@ -1544,6 +1563,26 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
     keepVisibleFile();
     filter.toggleViewedFiles();
   };
+  const openFiles = () => navigation.navigate("PullRequestFiles", route.params);
+  const toggleOneFileView = () => {
+    keepVisibleFile();
+    toggleOneFile();
+    if (!oneFile) openFiles();
+  };
+  const showStepper = onlyFilePath !== null && listedFiles.length > 0 && NativeDiffView !== null;
+  const hasTopBand = staleDiff || showStepper;
+  const openCommit = (sha: string | undefined) => {
+    if (sha === commit) return;
+    navigation.dispatch(
+      StackActions.replace("PullRequestFile", {
+        ...pullRequestParams(route.params),
+        ...(sha === undefined ? {} : { commit: sha }),
+        path: "",
+      }),
+    );
+  };
+  const provider = detail.data?.provider;
+  const commits = reviewCommits(provider, activity.data?.commits ?? []);
   const title = commit ? gt`Commit changes` : gt`Changes`;
   const reportedFileCount =
     filter.hideTestFiles || filter.hiddenViewedCount
@@ -1594,6 +1633,36 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
         selected: appearance.codeWordBreak,
         onPress: () => setCodeWordBreak(!appearance.codeWordBreak),
       },
+      {
+        id: "one-file",
+        title: gt`One file at a time`,
+        icon: "doc.text",
+        selected: oneFile,
+        onPress: toggleOneFileView,
+      },
+      ...(commits.length > 0
+        ? [
+            {
+              id: "commits",
+              title: gt({ context: "git commits, diff section menu" })`Commits`,
+              items: [
+                {
+                  id: "commit:all",
+                  title: gt`All commits`,
+                  selected: commit === undefined,
+                  onPress: () => openCommit(undefined),
+                },
+                ...commits.map((entry) => ({
+                  id: `commit:${entry.oid}`,
+                  title: entry.messageHeadline || entry.oid.slice(0, 7),
+                  subtitle: entry.oid.slice(0, 7),
+                  selected: entry.oid === commit,
+                  onPress: () => openCommit(entry.oid),
+                })),
+              ],
+            },
+          ]
+        : []),
       {
         id: "hide-tests",
         title: gt`Hide test files`,
@@ -1713,10 +1782,23 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
           />
         </View>
       ) : null}
+      {showStepper ? (
+        <View style={{ paddingTop: staleDiff ? 0 : contentTopInset }}>
+          <ReviewFileStepper
+            files={listedFiles}
+            path={onlyFilePath}
+            onSelectFile={(file) => {
+              setJumpPath(file.path);
+              setSelectedRowId(null);
+            }}
+            onOpenFiles={openFiles}
+          />
+        </View>
+      ) : null}
       <ScreenContent>
         <View className="flex-1" collapsable={false}>
           {loadingDiff || result.error ? (
-            <View style={{ paddingTop: staleDiff ? 0 : contentTopInset }}>
+            <View style={{ paddingTop: hasTopBand ? 0 : contentTopInset }}>
               <PullRequestReadStatus
                 pending={loadingDiff}
                 error={result.error}
@@ -1802,9 +1884,9 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
                 appearanceScheme={themeAppearance}
                 rowHeight={nativeReviewDiffStyle.rowHeight}
                 contentWidth={NATIVE_REVIEW_DIFF_CONTENT_WIDTH}
-                contentInsetTop={staleDiff ? 0 : contentTopInset}
+                contentInsetTop={hasTopBand ? 0 : contentTopInset}
                 contentInsetBottom={Platform.OS === "android" ? toolbarHeight : insets.bottom}
-                contentResetKey={`pull-request:${route.params.environmentId}:${route.params.repository}:${route.params.number}:${commit ?? "all"}`}
+                contentResetKey={`pull-request:${route.params.environmentId}:${route.params.repository}:${route.params.number}:${commit ?? "all"}${onlyFilePath === null ? "" : `:${onlyFilePath}`}`}
               />
             </View>
           ) : filter.hiddenViewedCount > 0 &&
@@ -1883,7 +1965,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
         reviewedHeadSha={diffHead.sha ?? undefined}
         filePath={visibleFile?.path}
         menu={diffMenu}
-        onOpenFiles={() => navigation.navigate("PullRequestFiles", route.params)}
+        onOpenFiles={openFiles}
         onHeightChange={setToolbarHeight}
       />
     </View>

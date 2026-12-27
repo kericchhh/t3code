@@ -1,3 +1,4 @@
+import { keepReviewFiles } from "@t3tools/client-runtime/review-selection";
 import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
 import type { ChangeTypes, FileDiffMetadata } from "@pierre/diffs/types";
 import {
@@ -16,8 +17,8 @@ import { msg, plural, part } from "gt-i18n";
 import { clearWhenEnvironmentRemoved } from "../../connection/environmentOwnedData.ts";
 import { m, type MessageResolver } from "../../i18n/messages.ts";
 
-export type ReviewSectionKind = "turn" | "working-tree" | "branch-range";
-export type ReviewGitSectionKind = Exclude<ReviewSectionKind, "turn">;
+export type ReviewSectionKind = "turn" | "working-tree" | "branch-range" | "commit";
+export type ReviewGitSectionKind = Exclude<ReviewSectionKind, "turn" | "commit">;
 type ReviewGitSource = ReviewDiffPreviewSource & { readonly kind: ReviewGitSectionKind };
 
 const CHANGES_SECTION_ID = "git:branch-range";
@@ -44,7 +45,7 @@ export interface ReviewSectionItem {
   readonly isLoading: boolean;
   readonly files?: ReviewDiffPreviewSource["files"];
   readonly truncated?: boolean;
-  readonly source?: ReviewGitSource;
+  readonly source?: ReviewDiffPreviewSource;
   /** Set when a turn's patch spans more than one folder. */
   readonly repositoryGroups?: ReadonlyArray<ReviewRepositoryGroup>;
   /** Repositories the turn changed that have nothing recorded before it to compare with. */
@@ -816,7 +817,7 @@ export function applyReviewDiffMetadata(
   previewDiff: ReviewParsedDiff,
   selectedSection:
     | (Pick<ReviewSectionItem, "files" | "truncated"> & {
-        readonly source?: Pick<ReviewGitSource, "diffHash">;
+        readonly source?: Pick<ReviewDiffPreviewSource, "diffHash">;
       })
     | null,
   resolve: MessageResolver = m,
@@ -873,21 +874,13 @@ export function filterReviewParsedDiffToFolder(
   folder: string,
   folders: ReadonlyArray<string>,
 ): ReviewParsedDiff {
-  if (parsedDiff.kind !== "files") return parsedDiff;
-  const files = parsedDiff.files.filter((file) => {
+  return keepReviewFiles(parsedDiff, (path) => {
     let owner = "";
     for (const candidate of folders) {
-      if (candidate.length > owner.length && file.path.startsWith(`${candidate}/`)) {
+      if (candidate.length > owner.length && path.startsWith(`${candidate}/`)) {
         owner = candidate;
       }
     }
     return owner === folder;
   });
-  return {
-    ...parsedDiff,
-    files,
-    fileCount: files.length,
-    additions: files.reduce((total, file) => total + file.additions, 0),
-    deletions: files.reduce((total, file) => total + file.deletions, 0),
-  };
 }

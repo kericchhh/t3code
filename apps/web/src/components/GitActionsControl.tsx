@@ -26,7 +26,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
-import { memo, useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { useNowSecond } from "../hooks/useNowSecond";
 import { flushSync } from "react-dom";
@@ -157,7 +157,28 @@ export interface GitActionsBranchFollower {
   readonly follow: (branch: string) => void;
 }
 
+export interface GitCommitForm {
+  readonly files: VcsStatusResult["workingTree"]["files"] | null;
+  readonly error: string | null;
+  readonly retry: () => void;
+  readonly excludedFiles: ReadonlySet<string>;
+  readonly selectedCount: number;
+  readonly setFileIncluded: (path: string, included: boolean) => void;
+  readonly setAllFilesIncluded: (included: boolean) => void;
+  readonly refName: string | null;
+  readonly isDefaultRef: boolean;
+  readonly message: string;
+  readonly setMessage: (message: string) => void;
+  readonly busy: boolean;
+  readonly canCommit: boolean;
+  readonly canCommitOnNewBranch: boolean;
+  readonly status: string | null;
+  readonly commit: (onNewBranch: boolean) => void;
+}
+
 interface GitActionsViewProps {
+  renderCommitForm?: (form: GitCommitForm) => ReactNode;
+  commitFormActive?: boolean;
   compact?: boolean;
   showActions?: boolean;
   showChanges?: boolean;
@@ -1000,7 +1021,7 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
   );
 }
 
-interface FailedCommit {
+interface CommitDraft {
   readonly message: string;
   readonly excludedFiles: ReadonlySet<string>;
   readonly selectionBranch: string | null;
@@ -1008,7 +1029,7 @@ interface FailedCommit {
 }
 
 // Outlives the control, which unmounts when you open a thread in another folder.
-const failedCommits = new Map<string, FailedCommit>();
+const commitDrafts = new Map<string, CommitDraft>();
 
 // Local state belongs to one checkout; a new key drops it when the target changes.
 export const GitActionsControl = memo(function GitActionsControl(props: GitActionsControlProps) {
@@ -1032,6 +1053,8 @@ function CheckoutGitActionsControl({
   showChanges = true,
   onOpenChanges,
   workspaceMutationId = null,
+  renderCommitForm,
+  commitFormActive = false,
 }: GitActionsControlProps) {
   const gt = useGT();
   const formatDiffCount = new Intl.NumberFormat(useFormattingLocale()).format;
@@ -1059,12 +1082,20 @@ function CheckoutGitActionsControl({
   const threadToastData = activeThreadRef ? { threadRef: activeThreadRef } : undefined;
   const canCreateFeatureBranch = canWriteSourceControl && (branchFollower?.canFollow() ?? true);
   const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(false);
-  const [dialogCommitMessage, setDialogCommitMessage] = useState("");
-  const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(new Set());
-  const failedCommitKey = JSON.stringify([activeEnvironmentId, gitCwd]);
+  const isCommitFormOpen = isCommitDialogOpen || commitFormActive;
+  const commitDraftKey = JSON.stringify([activeEnvironmentId, gitCwd]);
+  const [initialDraft] = useState(() =>
+    renderCommitForm ? commitDrafts.get(commitDraftKey) : undefined,
+  );
+  const [dialogCommitMessage, setDialogCommitMessage] = useState(initialDraft?.message ?? "");
+  const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(
+    () => initialDraft?.excludedFiles ?? new Set(),
+  );
   const [featureCommitSelection, setFeatureCommitSelection] = useState<{
     readonly createdBranch: string | null;
-  } | null>(null);
+  } | null>(() =>
+    initialDraft?.createdBranch ? { createdBranch: initialDraft.createdBranch } : null,
+  );
   const [isEditingFiles, setIsEditingFiles] = useState(false);
   const [isPublishDialogOpen, setIsPublishDialogOpen] = useState(false);
   const [inlineSuccess, setInlineSuccess] = useState<InlineGitActionSuccess | null>(null);
@@ -1136,14 +1167,14 @@ function CheckoutGitActionsControl({
     : null;
 
   const commitFilesStatusQuery = useEnvironmentQuery(
-    isCommitDialogOpen && activeEnvironmentId !== null && gitCwd !== null
+    isCommitFormOpen && activeEnvironmentId !== null && gitCwd !== null
       ? vcsEnvironment.status({
           environmentId: activeEnvironmentId,
           input: { cwd: gitCwd, omitWorkingTreeFiles: false },
         })
       : null,
   );
-  const fullCommitFilesStatus = isCommitDialogOpen ? commitFilesStatusQuery.data : null;
+  const fullCommitFilesStatus = isCommitFormOpen ? commitFilesStatusQuery.data : null;
   // Retained full-file status can lag behind slim status across the idle TTL after a branch change.
   const hasStaleBranchFullStatus =
     fullCommitFilesStatus !== null &&
@@ -1156,7 +1187,9 @@ function CheckoutGitActionsControl({
   const hasFullCommitFiles =
     commitFilesStatus !== null && commitFilesStatus.workingTree.filesOmitted !== true;
   const isAwaitingBranchCommitFiles = hasStaleBranchFullStatus && !hasFullCommitFiles;
-  const [selectionBranch, setSelectionBranch] = useState(commitFilesStatus?.refName ?? null);
+  const [selectionBranch, setSelectionBranch] = useState(
+    initialDraft ? initialDraft.selectionBranch : (commitFilesStatus?.refName ?? null),
+  );
   // Status can announce the checkout before the commit action reports its outcome.
   if (
     !isAwaitingBranchCommitFiles &&
@@ -1170,11 +1203,11 @@ function CheckoutGitActionsControl({
       setExcludedFiles(new Set());
     }
   }
-  const rawCommitFilesError = isCommitDialogOpen
+  const rawCommitFilesError = isCommitFormOpen
     ? (commitFilesStatusQuery.error ?? (!hasFullCommitFiles ? gitStatusError : null) ?? null)
     : null;
   const isCommitFilesLoading =
-    isCommitDialogOpen &&
+    isCommitFormOpen &&
     ((Boolean(commitFilesStatusQuery.isPending) &&
       (!hasFullCommitFiles || rawCommitFilesError !== null)) ||
       (commitFilesStatus !== null && !hasFullCommitFiles && rawCommitFilesError === null));
@@ -1190,6 +1223,11 @@ function CheckoutGitActionsControl({
   const noneSelected = selectedFiles.length === 0;
   const selectedInsertions = selectedFiles.reduce((sum, f) => sum + f.insertions, 0);
   const selectedDeletions = selectedFiles.reduce((sum, f) => sum + f.deletions, 0);
+
+  const retryCommitFiles = () => {
+    commitFilesStatusQuery.refresh();
+    if (gitStatusError !== null) gitStatusQuery.refresh();
+  };
 
   const initAction = useVcsInitAction(sourceControlScope);
   const runImmediateGitAction = useGitStackedAction(sourceControlScope);
@@ -1377,7 +1415,7 @@ function CheckoutGitActionsControl({
 
     const actionResult = result.value;
     if (actionResult.commit.status === "created") {
-      failedCommits.delete(failedCommitKey);
+      commitDrafts.delete(commitDraftKey);
       setExcludedFiles((current) => (current === excludedFiles ? new Set() : current));
     }
     const branchUpdate = resolveThreadBranchUpdate(actionResult);
@@ -1418,11 +1456,24 @@ function CheckoutGitActionsControl({
     });
   };
 
+  const updateWindowDraft = (message: string, exclusions: ReadonlySet<string>) => {
+    setDialogCommitMessage(message);
+    setExcludedFiles(exclusions);
+    if (!message && !exclusions.size) commitDrafts.delete(commitDraftKey);
+    else
+      commitDrafts.set(commitDraftKey, {
+        message,
+        excludedFiles: exclusions,
+        selectionBranch,
+        createdBranch: featureCommitSelection?.createdBranch ?? undefined,
+      });
+  };
+
   const runDialogAction = async (featureBranch: boolean) => {
-    if (!isCommitDialogOpen || !hasCurrentCommitFiles || noneSelected) return;
+    if (!isCommitFormOpen || !hasCurrentCommitFiles || noneSelected) return;
     const commitMessage = dialogCommitMessage.trim();
 
-    failedCommits.delete(failedCommitKey);
+    if (!renderCommitForm) commitDrafts.delete(commitDraftKey);
     setIsCommitDialogOpen(false);
     setDialogCommitMessage("");
     setIsEditingFiles(false);
@@ -1436,7 +1487,7 @@ function CheckoutGitActionsControl({
       featureBranch,
       skipDefaultBranchPrompt: featureBranch,
       onFailed: (createdBranch) => {
-        failedCommits.set(failedCommitKey, {
+        commitDrafts.set(commitDraftKey, {
           message: commitMessage,
           excludedFiles,
           selectionBranch,
@@ -1451,7 +1502,7 @@ function CheckoutGitActionsControl({
   };
 
   const closeCommitDialog = () => {
-    failedCommits.delete(failedCommitKey);
+    commitDrafts.delete(commitDraftKey);
     setIsCommitDialogOpen(false);
     setDialogCommitMessage("");
     setExcludedFiles(new Set());
@@ -1525,7 +1576,7 @@ function CheckoutGitActionsControl({
       void runGitActionWithToast({ action: "create_pr" });
       return;
     }
-    const saved = failedCommits.get(failedCommitKey);
+    const saved = commitDrafts.get(commitDraftKey);
     if (saved && !dialogCommitMessage && excludedFiles.size === 0) {
       setDialogCommitMessage(saved.message);
       setExcludedFiles(saved.excludedFiles);
@@ -1685,6 +1736,33 @@ function CheckoutGitActionsControl({
 
   return (
     <>
+      {renderCommitForm?.({
+        files: hasCurrentCommitFiles ? allFiles : null,
+        error: commitFilesError,
+        retry: retryCommitFiles,
+        excludedFiles,
+        selectedCount: selectedFiles.length,
+        setFileIncluded: (path, included) => {
+          const next = new Set(excludedFiles);
+          if (included) next.delete(path);
+          else next.add(path);
+          updateWindowDraft(dialogCommitMessage, next);
+        },
+        setAllFilesIncluded: (included) =>
+          updateWindowDraft(
+            dialogCommitMessage,
+            included ? new Set() : new Set(allFiles.map((file) => file.path)),
+          ),
+        refName: commitFilesStatus?.refName ?? null,
+        isDefaultRef: commitDialogIsDefaultRef,
+        message: dialogCommitMessage,
+        setMessage: (message) => updateWindowDraft(message, excludedFiles),
+        busy: isGitActionRunning,
+        canCommit: canWriteSourceControl && !isGitActionRunning && !noneSelected,
+        canCommitOnNewBranch: canCreateFeatureBranch && !isGitActionRunning && !noneSelected,
+        status: gitActionProgress?.status ?? visibleInlineSuccess?.title ?? null,
+        commit: (onNewBranch) => void runDialogAction(onNewBranch),
+      })}
       {!showActions ? null : !isRepo ? (
         <ThreadDetailsControl
           size="xs"
@@ -2018,14 +2096,7 @@ function CheckoutGitActionsControl({
                     className="flex items-center justify-between gap-2 rounded-lg border border-destructive/20 bg-destructive/5 px-3 py-2 text-xs text-destructive"
                   >
                     <span className="min-w-0 break-words">{commitFilesError}</span>
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      onClick={() => {
-                        commitFilesStatusQuery.refresh();
-                        if (gitStatusError !== null) gitStatusQuery.refresh();
-                      }}
-                    >
+                    <Button variant="outline" size="xs" onClick={retryCommitFiles}>
                       <T>Retry</T>
                     </Button>
                   </div>

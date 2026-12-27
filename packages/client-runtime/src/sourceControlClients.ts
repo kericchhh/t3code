@@ -5,7 +5,11 @@ import {
   type SourceControlAppSignIn,
   type SourceControlDefinition,
 } from "@t3tools/source-control-core/shared/definition";
-import { PullRequestUnavailableError } from "@t3tools/contracts/pullRequest";
+import {
+  type PullRequestCommit,
+  type PullRequestDetail,
+  PullRequestUnavailableError,
+} from "@t3tools/contracts/pullRequest";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import type {
   SourceControlAppAccessInput,
@@ -17,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { mSource, msg, type M } from "gt-i18n";
 
+import { orderByTime } from "./timeOrder.ts";
 import { sourceControlInstallHintText } from "./contractLabels.ts";
 
 export {
@@ -36,6 +41,16 @@ export {
 } from "@t3tools/source-control-core/shared/definition";
 
 export const sourceControlClients = builtInSourceControlDefinitions;
+
+export function reviewCommits(
+  provider: PullRequestDetail["provider"] | undefined,
+  commits: readonly PullRequestCommit[],
+) {
+  if (sourceControlClients.get(provider).omitsCommitDiffs) return [];
+  return provider === "github"
+    ? [...commits].reverse()
+    : orderByTime(commits, (commit) => commit.committedDate, true);
+}
 
 const isPullRequestUnavailable = Schema.is(PullRequestUnavailableError);
 

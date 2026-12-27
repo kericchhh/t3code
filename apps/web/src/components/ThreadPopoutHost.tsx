@@ -29,8 +29,12 @@ import {
 } from "../threadRoutes";
 import {
   closeAllThreadPopouts,
+  closeDiffPopout,
   closeThreadPopout,
+  type DiffPopout,
+  isDiffPopout,
   revealThreadPopout,
+  showDiffPopoutSource,
   useThreadPopoutStore,
   type ThreadPopout,
 } from "../threadPopoutStore";
@@ -55,7 +59,10 @@ function createPopoutRouter(router: AppRouter): AppRouter {
     const location = router.buildLocation(options);
     const target = useThreadPopoutStore
       .getState()
-      .popouts.find((popout) => isThreadRoutePathname(location.pathname, popout.threadRef));
+      .popouts.find(
+        (popout) =>
+          !isDiffPopout(popout) && isThreadRoutePathname(location.pathname, popout.threadRef),
+      );
     if (target === undefined) {
       void window.desktopBridge?.revealWindow();
       return router.navigate(options);
@@ -117,8 +124,8 @@ function startPopoutWindow(view: Window): () => void {
   };
 }
 
-function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
-  const { threadRef, ChatView } = popout;
+function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout | DiffPopout }) {
+  const { threadRef } = popout;
   const router = useRouter();
   const [popoutRouter] = useState(() => createPopoutRouter(router));
   const shell = useQuietThreadShell(threadRef);
@@ -141,10 +148,14 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
       unlistedThreadDetail: unlistedDetail,
       draftThreadExists: false,
     }) === "missing";
+  const isDiff = isDiffPopout(popout);
+  const diffSource = useThreadPopoutStore((state) => state.diffSources[popout.key]) ?? "thread";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the native window once its thread is deleted, archived or hidden by a tag filter
   useEffect(() => {
-    if (gone) closeThreadPopout(threadRef);
-  }, [gone, threadRef]);
+    if (!gone) return;
+    if (isDiff) closeDiffPopout(threadRef);
+    else closeThreadPopout(threadRef);
+  }, [gone, isDiff, threadRef]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the pop-out window's key scopes and area focus, and stops them when it closes
   useEffect(() => startPopoutWindow(popout.window), [popout.window]);
   const panelAnimations = usePanelAnimationSettings();
@@ -165,13 +176,21 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
           <PortalContainerContext value={popout.popups}>
             <ConfirmDialogHost />
             <SharedTooltipProvider>
-              <ComposerHandleContext value={composerRef}>
-                <ChatView
-                  environmentId={threadRef.environmentId}
-                  threadId={threadRef.threadId}
-                  routeKind="server"
+              {isDiffPopout(popout) ? (
+                <popout.DiffWindowView
+                  threadRef={threadRef}
+                  source={diffSource}
+                  onSourceChange={(source) => showDiffPopoutSource(threadRef, source)}
                 />
-              </ComposerHandleContext>
+              ) : (
+                <ComposerHandleContext value={composerRef}>
+                  <popout.ChatView
+                    environmentId={threadRef.environmentId}
+                    threadId={threadRef.threadId}
+                    routeKind="server"
+                  />
+                </ComposerHandleContext>
+              )}
             </SharedTooltipProvider>
           </PortalContainerContext>
         </OwnerWindowContext>
@@ -182,7 +201,6 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
   );
 }
 
-/** Draws each popped-out thread into its window. */
 export function ThreadPopoutHost() {
   const popouts = useThreadPopoutStore((state) => state.popouts);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the native windows when a route without the app shell, such as /connect, unmounts this host

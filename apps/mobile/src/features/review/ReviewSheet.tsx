@@ -1,3 +1,4 @@
+import { getReviewSectionIdForCommit } from "@t3tools/client-runtime/review-selection";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -6,10 +7,16 @@ import { LegendList } from "@legendapp/list/react-native";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
-import { getReviewSectionIdForCheckpoint, type ReviewSectionItem } from "./reviewModel";
+import {
+  getReviewSectionIdForCheckpoint,
+  type ReviewRenderableFile,
+  type ReviewSectionItem,
+} from "./reviewModel";
+import { ReviewFileStatus, ReviewFileStepper, useReviewOneFilePreference } from "./reviewOneFile";
 import { useReviewHeaderPresentation } from "./useReviewHeaderPresentation";
 import { T, useGT, Var, plural, part as gtPart } from "gt-react-native";
 import {
+  use,
   type Ref,
   type ReactElement,
   useEffect,
@@ -35,9 +42,13 @@ import {
 } from "../../components/ui/ContentBand";
 import { PaneListItem } from "../../components/ui/PaneListItem";
 import { ScreenContent } from "../../components/ui/ScreenContent";
+import { Sheet } from "../../components/ui/Sheet";
+import { SheetScrollView } from "../../components/ui/SheetScrollView";
+import { SelectionRow } from "../../components/ui/SelectionRow";
 import { SheetPane } from "../../components/ui/SheetPane";
 import { Toast } from "../../components/ui/Toast";
 import { useEnvironmentPresentation } from "../../state/presentation";
+import { useThreadSelection } from "../../state/use-thread-selection";
 import { useThreadDraftForThread } from "../../state/use-thread-composer-state";
 import { EnvironmentConnectionNotice } from "../connection/EnvironmentConnectionNotice";
 import { useRetryEnvironment } from "../connection/useRetryEnvironment";
@@ -47,6 +58,7 @@ import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
+import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
 import { useReviewCacheForThread } from "./reviewState";
 import {
@@ -80,6 +92,10 @@ function ReviewHeader(
     readonly selectedRepositoryKey: string | null;
     readonly onSelectRepository: (key: string | null) => void;
     readonly fileFilter: ReturnType<typeof useHideTestFilesPreference>;
+    readonly onShowCommits: (() => void) | null;
+    readonly oneFile: boolean;
+    readonly onToggleOneFile: () => void;
+    readonly onCommitChanges: (() => void) | null;
     readonly onSelectSection: (sectionId: string) => void;
     readonly onReturnToThread: () => void;
   },
@@ -111,7 +127,7 @@ function ReviewHeader(
                 accessibilityLabel: panes.auxiliaryPaneVisible
                   ? gt`Hide changed files`
                   : gt`Show changed files`,
-                icon: "sidebar.right",
+                icon: panes.supportsAuxiliaryPane ? "sidebar.right" : "doc.text",
                 selected: panes.auxiliaryPaneVisible,
                 onPress: toggleAuxiliaryPane,
               },
@@ -146,6 +162,13 @@ function ReviewHeader(
                     inline: true,
                     items: [
                       {
+                        id: "one-file",
+                        title: gt`One file at a time`,
+                        icon: "doc.text",
+                        selected: props.oneFile,
+                        onPress: props.onToggleOneFile,
+                      },
+                      {
                         id: "hide-tests",
                         title: gt`Hide test files`,
                         icon: "line.3.horizontal.decrease",
@@ -154,6 +177,25 @@ function ReviewHeader(
                       },
                     ],
                   },
+                  ...(props.onCommitChanges
+                    ? [
+                        {
+                          id: "commit-changes",
+                          title: gt`Commit changes`,
+                          icon: "checkmark.circle",
+                          onPress: props.onCommitChanges,
+                        },
+                      ]
+                    : []),
+                  ...(props.onShowCommits
+                    ? [
+                        {
+                          id: "commits",
+                          title: gt({ context: "git commits, diff section menu" })`Commits`,
+                          onPress: props.onShowCommits,
+                        },
+                      ]
+                    : []),
                   ...(props.sectionMenu.turns.length > 0
                     ? [
                         {
@@ -353,16 +395,18 @@ interface ReviewNavigatorFile {
   readonly path: string;
   readonly additions: number;
   readonly deletions: number;
+  readonly changeType: ReviewRenderableFile["changeType"];
 }
 
 const ReviewFileNavigatorRow = function ReviewFileNavigatorRow(props: {
   readonly file: ReviewNavigatorFile;
   readonly selected: boolean;
+  readonly oneFile: boolean;
   readonly onSelectFile: (fileId: string | null) => void;
 }) {
   const { file, selected, onSelectFile } = props;
   const handlePress = () => {
-    onSelectFile(selected ? null : file.id);
+    onSelectFile(selected && !props.oneFile ? null : file.id);
   };
 
   return (
@@ -377,8 +421,9 @@ const ReviewFileNavigatorRow = function ReviewFileNavigatorRow(props: {
       >
         {file.path}
       </Text>
-      {file.additions > 0 || file.deletions > 0 ? (
+      {props.oneFile || file.additions > 0 || file.deletions > 0 ? (
         <View className="mt-1 flex-row gap-2">
+          {props.oneFile ? <ReviewFileStatus changeType={file.changeType} /> : null}
           {file.additions > 0 ? (
             <Text className="text-2xs font-t3-bold text-adaptive-emerald-700-300">
               +{formatDiffCount(file.additions)}
@@ -402,21 +447,30 @@ interface ReviewFileNavigatorHandle {
 interface ReviewFileNavigatorProps {
   readonly files: ReadonlyArray<ReviewNavigatorFile>;
   readonly sectionId: string | null;
+  readonly onlyFileId: string | undefined;
   readonly onSelectFile: (fileId: string | null) => void;
   readonly ref?: Ref<ReviewFileNavigatorHandle>;
 }
 
-function ReviewFileNavigator({ files, sectionId, onSelectFile, ref }: ReviewFileNavigatorProps) {
+function ReviewFileNavigator({
+  files,
+  sectionId,
+  onlyFileId,
+  onSelectFile,
+  ref,
+}: ReviewFileNavigatorProps) {
+  const closeInspectorSheet = use(InspectorSheetContext);
   const [fileSelection, setFileSelection] = useState<{
     readonly sectionId: string | null;
     readonly fileId: string | null;
   }>({ sectionId: null, fileId: null });
   const availableFileIds = files.map((file) => file.id);
-  const selectedFileId = resolveSelectedReviewFileId({
+  const scrolledFileId = resolveSelectedReviewFileId({
     selection: fileSelection,
     sectionId,
     availableFileIds,
   });
+  const selectedFileId = onlyFileId ?? scrolledFileId;
 
   useImperativeHandle(
     ref,
@@ -439,6 +493,7 @@ function ReviewFileNavigator({ files, sectionId, onSelectFile, ref }: ReviewFile
   const handleSelectFile = (fileId: string | null) => {
     setFileSelection({ sectionId, fileId });
     onSelectFile(fileId);
+    closeInspectorSheet?.();
   };
   const gt = useGT();
 
@@ -446,6 +501,7 @@ function ReviewFileNavigator({ files, sectionId, onSelectFile, ref }: ReviewFile
     <ReviewFileNavigatorRow
       file={item}
       selected={selectedFileId === item.id}
+      oneFile={onlyFileId !== undefined}
       onSelectFile={handleSelectFile}
     />
   );
@@ -494,6 +550,8 @@ export function ReviewSheet(props: ReviewSheetProps) {
   const reduceMotion = useReduceMotionEnabled();
   const { nativeReviewDiffStyle } = useAppearanceCodeSurface();
   const { panes } = useWorkspacePaneState();
+  const { showInspector } = useAdaptiveWorkspaceLayout();
+  const { selectedThread } = useThreadSelection();
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
   const insets = useSafeAreaInsets();
@@ -513,14 +571,17 @@ export function ReviewSheet(props: ReviewSheetProps) {
   const topContentInset = useContentTopInset();
   const bottomContentInset = useSheetContentBottomInset();
 
+  const [commitsOpen, setCommitsOpen] = useState<boolean | null>(null);
   const {
     error,
     reviewSections,
+    branchCommits,
     selectedSection,
     refreshSelectedSection,
     selectSection,
     isSelectedSectionPending,
   } = useReviewSections({
+    loadCommits: commitsOpen !== null,
     enabled: isEnvironmentReady,
     environmentId,
     threadId,
@@ -547,12 +608,20 @@ export function ReviewSheet(props: ReviewSheetProps) {
       getReviewSectionIdForCheckpoint({ checkpointTurnCount: initialTurnCount })
       ? initialPath
       : undefined;
+  const { oneFile, toggle: toggleOneFile } = useReviewOneFilePreference();
+  const [pickedFile, setPickedFile] = useState<{
+    readonly sectionId: string;
+    readonly path: string;
+  } | null>(null);
+  const pickedPath =
+    pickedFile !== null && pickedFile.sectionId === selectedSection?.id ? pickedFile.path : null;
   const {
     headerDiffSummary,
     nativeReviewDiffData,
     parsedDiff,
     allFiles,
     fileFilter,
+    onlyFilePath,
     pendingReviewCommentCount,
     sectionFiles,
     loadVisibleFile,
@@ -565,6 +634,7 @@ export function ReviewSheet(props: ReviewSheetProps) {
     draftMessage,
     draftContext,
     includePath: initialFilePath,
+    onlyFile: oneFile ? { path: pickedPath ?? initialFilePath ?? null } : undefined,
     repositoryFilter:
       selectedRepository === null || repositoryGroups === undefined
         ? null
@@ -637,7 +707,7 @@ export function ReviewSheet(props: ReviewSheetProps) {
         : 80;
   const effectiveBottomContentInset = bottomContentInset + selectionBottomInset;
   const reviewContentKey = selectedSection
-    ? `${selectedSection.id}:${selectedRepository?.key ?? ""}`
+    ? `${selectedSection.id}:${selectedRepository?.key ?? ""}${onlyFilePath === null ? "" : `:${onlyFilePath}`}`
     : null;
   const nativeBridge = useNativeReviewDiffBridge({
     threadKey: reviewCache.threadKey,
@@ -678,6 +748,13 @@ export function ReviewSheet(props: ReviewSheetProps) {
     if (fileId !== null && collapsedFileIds.includes(fileId)) {
       toggleExpandedFile(fileId);
     }
+    if (oneFile) {
+      const path = reviewFiles.find((file) => file.id === fileId)?.path;
+      if (path !== undefined && selectedSection) {
+        setPickedFile({ sectionId: selectedSection.id, path });
+      }
+      return;
+    }
     const nativeView = nativeReviewDiffViewRef.current;
     if (!nativeView) return;
     const result = await settlePromise(() =>
@@ -698,8 +775,13 @@ export function ReviewSheet(props: ReviewSheetProps) {
   const renderInspector = () => (
     <ReviewFileNavigator
       ref={reviewFileNavigatorRef}
-      files={nativeReviewDiffData.files}
+      files={reviewFiles}
       sectionId={selectedSection?.id ?? null}
+      onlyFileId={
+        onlyFilePath === null
+          ? undefined
+          : reviewFiles.find((file) => file.path === onlyFilePath)?.id
+      }
       onSelectFile={(fileId) => void handleSelectFile(fileId)}
     />
   );
@@ -759,7 +841,22 @@ export function ReviewSheet(props: ReviewSheetProps) {
     selectedSection !== null &&
     parsedDiff.kind === "files" &&
     NativeReviewDiffView !== null;
-  const showChangedFilesToggle = panes.supportsAuxiliaryPane && showChangedFilesPane;
+  const showChangedFilesToggle = (panes.supportsAuxiliaryPane || oneFile) && showChangedFilesPane;
+  const handleToggleOneFile = () => {
+    toggleOneFile();
+    commentSelection.clearSelection();
+    if (!oneFile && showChangedFilesPane) showInspector();
+  };
+  const handleCommitChanges =
+    selectedSection?.kind === "working-tree" &&
+    parsedDiff.kind !== "empty" &&
+    selectedThread?.id === threadId
+      ? () =>
+          navigation.navigate("GitCommit", {
+            environmentId: String(environmentId),
+            threadId: String(threadId),
+          })
+      : null;
 
   const allFilesHidden = reviewFiles.length === 0 && fileFilter.hiddenCount > 0;
   const listHeader = (() => {
@@ -790,6 +887,18 @@ export function ReviewSheet(props: ReviewSheetProps) {
             </T>
           </Text>
         </ContentBand>,
+      );
+    }
+
+    if (onlyFilePath !== null && showChangedFilesPane) {
+      children.push(
+        <ReviewFileStepper
+          key="review-file-stepper"
+          files={reviewFiles}
+          path={onlyFilePath}
+          onSelectFile={(file) => void handleSelectFile(file.id)}
+          onOpenFiles={showInspector}
+        />,
       );
     }
 
@@ -839,6 +948,51 @@ export function ReviewSheet(props: ReviewSheetProps) {
           content={{ active: "changes", panes: [{ key: "changes", render: renderInspector }] }}
         />
       ) : null}
+      {commitsOpen !== null && branchCommits ? (
+        <Sheet
+          open={commitsOpen}
+          onClose={() => setCommitsOpen(null)}
+          title={gt({ context: "git commits, diff section menu" })`Commits`}
+        >
+          <SheetScrollView>
+            {branchCommits.data?.commits.map((commit, index, commits) => {
+              const id = getReviewSectionIdForCommit(commit.sha);
+              return (
+                <SelectionRow
+                  key={commit.sha}
+                  title={commit.subject || commit.sha.slice(0, 7)}
+                  subtitle={commit.sha.slice(0, 7)}
+                  selected={selectedSection?.id === id}
+                  isFirst={index === 0}
+                  isLast={index === commits.length - 1}
+                  onPress={() => {
+                    selectSection(id);
+                    setCommitsOpen(false);
+                  }}
+                />
+              );
+            })}
+            {branchCommits.error ||
+            !branchCommits.data?.commits.length ||
+            branchCommits.data.truncated ? (
+              <Text className="p-3 text-xs text-muted-foreground">
+                {branchCommits.error ??
+                  (branchCommits.data === null
+                    ? gt`Loading commits...`
+                    : !branchCommits.data.commits.length
+                      ? gt`No commits on this branch.`
+                      : gt`${plural(
+                          { count: branchCommits.data.commits.length },
+                          {
+                            one: gtPart`Showing latest ${{ count: branchCommits.data.commits.length }} commits`,
+                            other: gtPart`Showing latest ${{ count: branchCommits.data.commits.length }} commits`,
+                          },
+                        )}`)}
+              </Text>
+            ) : null}
+          </SheetScrollView>
+        </Sheet>
+      ) : null}
       <ReviewHeader
         environmentId={environmentId}
         threadId={threadId}
@@ -853,6 +1007,10 @@ export function ReviewSheet(props: ReviewSheetProps) {
         selectedRepositoryKey={selectedRepository?.key ?? null}
         onSelectRepository={handleSelectRepository}
         fileFilter={fileFilter}
+        onShowCommits={branchCommits ? () => setCommitsOpen(true) : null}
+        oneFile={oneFile}
+        onToggleOneFile={handleToggleOneFile}
+        onCommitChanges={handleCommitChanges}
         onRefresh={handlePullToRefresh}
         onSelectSection={selectSection}
         onReturnToThread={handleReturnToThread}

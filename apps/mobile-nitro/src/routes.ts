@@ -88,8 +88,9 @@ export type DetailRoutes = AddProjectRoutes & {
     readonly initialSummary?: PullRequestListEntry | PullRequestSummary;
   };
   /** A pull request's changed files; `PullRequestDiff` shows them, opened at `path`. */
-  PullRequestFiles: DetailRoutes["PullRequest"];
+  PullRequestFiles: DetailRoutes["PullRequest"] & { readonly commit?: string };
   PullRequestDiff: DetailRoutes["PullRequest"] & {
+    readonly commit?: string;
     readonly path?: string;
     /** A draft line comment written on an older head; the next line pressed moves it there. */
     readonly replacingDraftId?: string;

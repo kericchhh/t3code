@@ -8,7 +8,7 @@ import type {
   PullRequestListEntry,
   PullRequestRef,
 } from "@t3tools/contracts/pullRequest";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import { usePullRequestChecksRefresh } from "~/hooks/usePullRequestChecksRefresh";
 import { useServerConfigs } from "~/state/entities";
@@ -22,6 +22,7 @@ import {
   useSharedPullRequestSummary,
 } from "~/state/pullRequests";
 import {
+  shouldRefreshPullRequestActivity,
   readPullRequestDetailSnapshot,
   resolveDisplayedPullRequestDetail,
   samePullRequestReadExceptStamps,
@@ -248,6 +249,32 @@ export function usePullRequestDetail(
       ? shownDetail
       : detail;
   if (stableDetail !== shownDetail) setShownDetail(stableDetail);
+  const [activityRevision, setActivityRevision] = useState<{
+    readonly key: string;
+    readonly updatedAt: string;
+  } | null>(null);
+  const [activityRevalidations, setActivityRevalidations] = useState(0);
+  const coreUpdatedAt = coreDetail?.updatedAt ?? null;
+  if (
+    loadActivity &&
+    coreUpdatedAt !== null &&
+    (activityRevision?.key !== scopeKey || activityRevision.updatedAt !== coreUpdatedAt)
+  ) {
+    const next = { key: scopeKey, updatedAt: coreUpdatedAt };
+    if (!shouldRefreshPullRequestActivity(activityRevision, next)) {
+      setActivityRevision(next);
+    } else if (!activityQuery.isPending) {
+      setActivityRevision(next);
+      setActivityRevalidations((count) => count + 1);
+    }
+  }
+  const revalidateActivity = useEffectEvent(() => {
+    if (loadActivity) activityQuery.refresh();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes the activity query after commit when render counts a new detail revision
+  useEffect(() => {
+    if (activityRevalidations > 0) revalidateActivity();
+  }, [activityRevalidations]);
   return {
     canWriteSourceControl,
     detailQuery,
@@ -255,6 +282,7 @@ export function usePullRequestDetail(
     activity,
     sharedSummary,
     coreDetail,
+    activityRevalidations,
     detail: stableDetail,
     observedAt: detail?.observedAt,
   };

@@ -69,6 +69,7 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CornerLeftUpIcon,
+  FileDiffIcon,
   FileSearchIcon,
   FolderGit2Icon,
   FolderIcon,
@@ -158,6 +159,7 @@ import {
   useAnyEnvironmentHiding,
   useHiddenThreadKeys,
   useEnvironmentThreadRefs,
+  useThreadCheckpointSummaries,
   useProjects,
   useServerConfigs,
   useThreadHasSubagents,
@@ -289,6 +291,8 @@ import { Checkbox } from "./ui/checkbox";
 import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
+import { isDiffAvailable, recallCheckoutIsRepo } from "./ChatView.logic";
+import { openDiffWindow } from "./diffWindow/diffWindowStore";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
@@ -937,6 +941,9 @@ function OpenCommandPaletteDialog(props: {
     currentProjectId,
   );
   const currentProjectCwd = currentProject?.workspaceRoot ?? null;
+  const paletteSummaries = useThreadCheckpointSummaries(
+    activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
+  );
   const currentThreadActionItems = useCommandPaletteThreadActions({
     threadRef: activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
     projectCwd: currentProjectCwd,
@@ -1851,6 +1858,31 @@ function OpenCommandPaletteDialog(props: {
           },
         });
         if (refreshed._tag === "Failure") throw squashAtomCommandFailure(refreshed);
+      },
+    });
+  }
+
+  if (
+    activeThread != null &&
+    isDiffAvailable(
+      recallCheckoutIsRepo(
+        activeThread.environmentId,
+        activeThread.worktreePath ?? activeCopyProject?.workspaceRoot ?? null,
+      ),
+      activeCopyProject?.trackedFolders?.length ?? 0,
+      paletteSummaries,
+    )
+  ) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:open-diff-window",
+      searchTerms: ["diff", "changes", "review", "commit", "history", "window"],
+      title: gt`Open diff window`,
+      icon: <FileDiffIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "diff.openWindow",
+      run: async () => {
+        openDiffWindow(threadRef, "thread");
       },
     });
   }

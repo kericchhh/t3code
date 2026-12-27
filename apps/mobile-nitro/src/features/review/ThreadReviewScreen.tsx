@@ -1,3 +1,9 @@
+import {
+  getReviewSectionIdForCommit,
+  buildReviewCommitSection,
+  reviewCommitShaOf,
+  filterReviewToFile,
+} from "@t3tools/client-runtime/review-selection";
 import { useAtomValue } from "@effect/atom-react";
 import { deriveThreadCheckpointSummaries } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { reviewTurnDiffText } from "@t3tools/client-runtime/state/thread-repositories";
@@ -7,6 +13,7 @@ import {
   revisionedQuery,
   workingTreeStatusRevision,
 } from "@t3tools/client-runtime/state/revisionedQuery";
+import { AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { VcsStatusResult } from "@t3tools/contracts/git";
@@ -15,6 +22,8 @@ import {
   formatReviewSelectedRangeLabel,
   getSelectedReviewCommentLines,
 } from "@t3tools/shared/reviewCommentFormat";
+import * as Effect from "effect/Effect";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, plural, part } from "gt-i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -27,6 +36,7 @@ import {
   SplitInspector,
   type SplitInspectorConfig,
   useCanUseSplitInspector,
+  useInspectorPane,
   useOptionalSplitView,
 } from "../../navigation/splitView.ts";
 import type { DetailRoutes } from "../../routes.ts";
@@ -36,6 +46,7 @@ import { useOptionalAtomValue } from "../../state/optionalAtom.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { reviewEnvironment } from "../../state/review.ts";
+import { useEnvironmentScope } from "../../state/server.ts";
 import { vcsEnvironment } from "../../state/vcs.ts";
 import {
   addReviewComment,
@@ -67,9 +78,16 @@ import {
   getReadyReviewCheckpoints,
   getReviewSectionIdForCheckpoint,
   type ReviewGitSectionKind,
+  type ReviewRenderableFile,
+  type ReviewSectionKind,
   resolveReviewSelectedSectionId,
   reviewDefaultSectionFor,
 } from "./reviewModel.ts";
+import {
+  chooseReviewFile,
+  ReviewFileStepper,
+  useReviewOneFilePreference,
+} from "./reviewOneFile.tsx";
 import { useFloatingBottom } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 
@@ -98,6 +116,8 @@ function useGitPreview(
   return { atom, result: useOptionalAtomValue(atom) };
 }
 
+const NO_FILES: ReadonlyArray<ReviewRenderableFile> = [];
+
 export interface ThreadReviewInspectorProps {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -123,6 +143,8 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
   const threadId = inspector?.threadId ?? routeParams.threadId;
   const canUseInspector = useCanUseSplitInspector() && inspector === undefined;
   const split = useOptionalSplitView();
+  const inspectorPane = useInspectorPane();
+  const canCommit = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const [threadRef] = useState<ScopedThreadRef>(() => ({
     environmentId,
     threadId,
@@ -136,8 +158,6 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
   const status = statusResult === null ? null : AsyncResult.getOrElse(statusResult, () => null);
   const workingTree = useGitPreview(environmentId, gitCwd, "working-tree", status);
   const branch = useGitPreview(environmentId, gitCwd, "branch-range", status);
-  const previewFor = (kind: ReviewGitSectionKind) =>
-    kind === "working-tree" ? workingTree : branch;
   const gitSections = [workingTree, branch].flatMap(
     ({ result }) =>
       AsyncResult.getOrElse(result ?? AsyncResult.initial(), () => null)?.sources ?? [],
@@ -164,7 +184,31 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
       ? null
       : getReviewSectionIdForCheckpoint({ checkpointTurnCount: target.turnCount }),
   );
-  const baseSections = buildReviewSectionItems({
+  const commitSha = reviewCommitShaOf(storedSectionId);
+  const commitAtom =
+    gitCwd === null || commitSha === null
+      ? null
+      : reviewEnvironment.diffPreview({ environmentId, input: { cwd: gitCwd, commitSha } });
+  const commitResult = useOptionalAtomValue(commitAtom);
+  const previewFor = (kind: Exclude<ReviewSectionKind, "turn">) =>
+    kind === "commit"
+      ? { atom: commitAtom, result: commitResult }
+      : kind === "working-tree"
+        ? workingTree
+        : branch;
+  const commitsDetail = branchChangesStatusRevision(status);
+  const commitsAtom =
+    gitCwd === null
+      ? null
+      : revisionedQuery(
+          reviewEnvironment.branchCommits({ environmentId, input: { cwd: gitCwd } }),
+          null,
+          commitsDetail === undefined ? {} : { detail: commitsDetail },
+        );
+  const commitsResult = useOptionalAtomValue(commitSha === null ? null : commitsAtom);
+  const branchCommits =
+    commitsResult === null ? null : AsyncResult.getOrElse(commitsResult, () => null);
+  const worktreeSections = buildReviewSectionItems({
     checkpoints,
     gitSections,
     turnDiffById: {},
@@ -175,6 +219,23 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
     rootName: projectName,
     resolve: m,
   });
+  const baseSections =
+    commitSha === null || !(access.canReadFiles || access.isPending)
+      ? worktreeSections
+      : [
+          ...worktreeSections,
+          buildReviewCommitSection({
+            sha: commitSha,
+            subject: branchCommits?.commits.find((commit) => commit.sha === commitSha)?.subject,
+            source: AsyncResult.getOrElse(
+              commitResult ?? AsyncResult.initial(),
+              () => null,
+            )?.sources.find((source) => source.kind === "commit"),
+            isLoading:
+              commitResult === null || commitResult._tag === "Initial" || commitResult.waiting,
+            resolve: m,
+          }),
+        ];
   const defaultSection = useAtomValue(preferencesAtom, (p) => p.reviewDefaultSection);
   const selectedId = resolveReviewSelectedSectionId(baseSections, storedSectionId, defaultSection);
   const checkpoint =
@@ -241,9 +302,26 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
         .map(inlineReviewComment),
     [pending, section?.id],
   );
+  const { oneFile, toggle: toggleOneFile } = useReviewOneFilePreference();
+  const [pickedFile, setPickedFile] = useState<{
+    readonly sectionId: string;
+    readonly path: string;
+  } | null>(null);
+  const targetPath =
+    target?.turnCount !== undefined &&
+    sectionId === getReviewSectionIdForCheckpoint({ checkpointTurnCount: target.turnCount })
+      ? target.path
+      : undefined;
+  const wantedPath =
+    pickedFile !== null && pickedFile.sectionId === sectionId ? pickedFile.path : targetPath;
+  const listedFiles = parsed.kind === "files" ? parsed.files : NO_FILES;
+  const wantedFile = listedFiles.find((file) => file.path === wantedPath);
+  const onlyFile = oneFile ? (wantedFile ?? listedFiles[0]) : undefined;
+  const onlyFilePath = onlyFile?.path ?? null;
+  const drawn = useMemo(() => filterReviewToFile(parsed, onlyFilePath), [parsed, onlyFilePath]);
   const data = useMemo(
-    () => getCachedNativeReviewDiffData({ parsedDiff: parsed, comments, locale, resolve: m }),
-    [parsed, comments, locale, m],
+    () => getCachedNativeReviewDiffData({ parsedDiff: drawn, comments, locale, resolve: m }),
+    [drawn, comments, locale, m],
   );
 
   const defaultWordWrap = useAtomValue(preferencesAtom, (p) => p.codeWordBreak);
@@ -380,36 +458,81 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
       : null;
 
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
-  const scrollToChangedFile = (fileId: string) => {
+  const visibleFileId = useRef<string | null>(null);
+  const pickFile = (fileId: string) => {
+    const file = listedFiles.find((entry) => entry.id === fileId);
+    if (file === undefined || sectionId === undefined) return;
+    setPickedFile({ sectionId, path: file.path });
+  };
+  const scrollToChangedFile = (fileId: string, single = oneFile) => {
     setSelectedFileId(fileId);
     setCollapsed((current) => {
       const next = new Set(current);
       next.delete(fileId);
       return next;
     });
-    handle.current?.scrollToFile(fileId);
+    if (single) pickFile(fileId);
+    else handle.current?.scrollToFile(fileId);
   };
-  const jumpToFile = () => {
-    if (canUseInspector && split !== null && data.files.length > 0) {
-      if (split.isInspectorVisible) split.hideInspector();
-      else split.showInspector();
+  const openFiles = (single = oneFile) => {
+    if (canUseInspector && split !== null && listedFiles.length > 0) {
+      split.showInspector();
       return;
     }
-    void chooseOption(
-      m(msg("Jump to file")),
-      data.files.map((file) => ({
-        title: `${file.path}  +${file.additions} −${file.deletions}`,
-        selected: viewed.has(file.id),
-      })),
-    ).then((index) => {
-      const file = data.files[index];
-      if (file === undefined) return;
-      scrollToChangedFile(file.id);
+    chooseReviewFile({
+      files: listedFiles,
+      viewedIds: viewed,
+      showStatus: single,
+      onSelectFile: (file) => scrollToChangedFile(file.id, single),
     });
   };
-  const filesRevision = `${sectionKey}:${data.files.length}:${viewed.size}:${selectedFileId ?? ""}`;
+  const jumpToFile = () => {
+    if (canUseInspector && split?.isInspectorVisible && listedFiles.length > 0)
+      split.hideInspector();
+    else openFiles();
+  };
+  const toggleOneFileView = () => {
+    if (visibleFileId.current !== null) pickFile(visibleFileId.current);
+    clearSelection();
+    toggleOneFile();
+    if (!oneFile && listedFiles.length > 0) openFiles(true);
+  };
+  const openCommit = () => {
+    const present = () => navigation.push("GitCommit", { ...threadRef });
+    if (inspectorPane?.presentedInSheet) inspectorPane.closeAndRun(present);
+    else present();
+  };
+  const commitsGroup = m(msg({ context: "git commits, diff section menu" })`Commits`);
+  const chooseCommit = async () => {
+    if (!commitsAtom) return;
+    const result = await Effect.runPromiseExit(
+      AtomRegistry.getResult(appAtomRegistry, commitsAtom),
+    );
+    if (result._tag === "Failure") return alert(commitsGroup, formatQueryError(result.cause));
+    const { commits, truncated } = result.value;
+    if (!commits.length) return alert(commitsGroup, m(msg("No commits on this branch.")));
+    const title = truncated
+      ? m(
+          msg`${plural({ count: commits.length }, { one: part`Showing latest ${{ count: commits.length }} commits`, other: part`Showing latest ${{ count: commits.length }} commits` })}`,
+        )
+      : commitsGroup;
+    const index = await chooseOption(
+      title,
+      commits.map((entry) => ({
+        title: `${entry.sha.slice(0, 7)}  ${entry.subject}`,
+        selected: entry.sha === commitSha,
+      })),
+    );
+    const chosen = commits[index];
+    if (chosen) {
+      clearSelection();
+      setStoredSectionId(getReviewSectionIdForCommit(chosen.sha));
+    }
+  };
+  const shownFileId = onlyFile?.id ?? selectedFileId;
+  const filesRevision = `${sectionKey}:${listedFiles.length}:${viewed.size}:${shownFileId ?? ""}:${oneFile}`;
   const inspectorConfig: SplitInspectorConfig | null =
-    !canUseInspector || data.files.length === 0
+    !canUseInspector || listedFiles.length === 0
       ? null
       : {
           active: "changes",
@@ -421,9 +544,10 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
               title: m(msg("Changed files")),
               render: () => (
                 <ChangedFilesInspectorPane
-                  files={data.files}
+                  files={listedFiles}
                   viewedIds={viewed}
-                  selectedFileId={selectedFileId}
+                  selectedFileId={shownFileId}
+                  showStatus={oneFile}
                   onSelectFile={scrollToChangedFile}
                 />
               ),
@@ -466,30 +590,49 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
           ...(subtitle ? { subtitle } : {}),
         }}
         actions={{
-          items:
+          items: [
+            ...(canCommit && section?.kind === "working-tree" && parsed.kind !== "empty"
+              ? [{ id: "commit", title: m(msg("Commit changes")), systemImage: "checkmark" }]
+              : []),
             inspector === undefined
-              ? [{ id: "files", title: m(msg("Jump to file")), systemImage: "list.bullet" }]
-              : [
-                  {
-                    id: "maximize",
-                    title: m(msg("Expand")),
-                    systemImage: "arrow.up.left.and.arrow.down.right",
-                  },
-                ],
+              ? { id: "files", title: m(msg("Jump to file")), systemImage: "list.bullet" }
+              : {
+                  id: "maximize",
+                  title: m(msg("Expand")),
+                  systemImage: "arrow.up.left.and.arrow.down.right",
+                },
+          ],
           onSelect: (id) => {
-            if (id === "maximize") inspector?.onMaximize();
+            if (id === "commit") openCommit();
+            else if (id === "maximize") inspector?.onMaximize();
             else jumpToFile();
           },
         }}
         filters={{
           items: [
-            ...baseSections.map((option) => ({
+            ...worktreeSections.map((option) => ({
               id: option.id,
               title: option.title,
               ...(option.subtitle ? { subtitle: option.subtitle } : {}),
               group: m(msg({ context: "menu section, diff selection" })`Diff`),
               on: option.id === selectedId,
             })),
+            ...(commitsAtom
+              ? [
+                  {
+                    id: "commits",
+                    title: commitsGroup,
+                    group: m(msg({ context: "menu section, diff selection" })`Diff`),
+                    on: commitSha !== null,
+                  },
+                ]
+              : []),
+            {
+              id: "one-file",
+              title: m(msg("One file at a time")),
+              group: m(msg("Files")),
+              on: oneFile,
+            },
             {
               id: "word-wrap",
               title: m(msg("Word wrap")),
@@ -498,11 +641,16 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
             },
           ],
           onSelect: (id) => {
+            if (id === "commits") return void chooseCommit();
             if (id === "word-wrap") return setWordWrap((wrap) => !wrap);
-            if (baseSections.some((option) => option.id === id)) {
+            if (id === "one-file") return toggleOneFileView();
+            if (
+              reviewCommitShaOf(id) !== null ||
+              worktreeSections.some((option) => option.id === id)
+            ) {
               clearSelection();
               setStoredSectionId(id);
-              const reviewDefaultSection = reviewDefaultSectionFor(baseSections, id);
+              const reviewDefaultSection = reviewDefaultSectionFor(worktreeSections, id);
               if (
                 reviewDefaultSection !== null &&
                 readPreferences().reviewDefaultSection !== reviewDefaultSection
@@ -513,20 +661,25 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
           },
         }}
       />
+      {empty === null && onlyFilePath !== null ? (
+        <ReviewFileStepper
+          files={listedFiles}
+          path={onlyFilePath}
+          onSelectFile={(file) => scrollToChangedFile(file.id)}
+          onOpenFiles={() => openFiles()}
+        />
+      ) : null}
       {empty ? (
         <ListMessage {...empty} />
       ) : (
         <ReviewDiffView
           data={data}
-          contentResetKey={sectionKey}
-          initialFileId={
-            target?.path !== undefined &&
-            target.turnCount !== undefined &&
-            section?.id ===
-              getReviewSectionIdForCheckpoint({ checkpointTurnCount: target.turnCount })
-              ? data.files.find((file) => file.path === target.path)?.id
-              : undefined
-          }
+          contentResetKey={onlyFilePath === null ? sectionKey : `${sectionKey}:${onlyFilePath}`}
+          belowHeader={onlyFilePath !== null}
+          initialFileId={wantedFile?.id}
+          onVisibleFileChange={(fileId) => {
+            if (fileId !== null) visibleFileId.current = fileId;
+          }}
           collapsedFileIds={[...collapsed]}
           viewedFileIds={[...viewed]}
           selectedRowIds={selectedRowIds}

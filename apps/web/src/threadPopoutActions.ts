@@ -4,7 +4,14 @@ import { type M, msg } from "gt-react";
 
 import { toastManager } from "./components/ui/toast";
 import { useOwnerWindow } from "./lib/ownerWindow";
-import { closeThreadPopout, openThreadPopout, useThreadPopoutStore } from "./threadPopoutStore";
+import {
+  closeThreadPopout,
+  type DiffWindowSource,
+  isDiffPopout,
+  openDiffPopout,
+  openThreadPopout,
+  useThreadPopoutStore,
+} from "./threadPopoutStore";
 import { buildThreadRouteParams } from "./threadRoutes";
 
 /** Opens the thread in its own window. A failure leaves the thread where it is and says so. */
@@ -21,6 +28,20 @@ export function popOutThread(threadRef: ScopedThreadRef, m: M): void {
   }, reportFailure);
 }
 
+export async function popOutDiff(
+  threadRef: ScopedThreadRef,
+  source: DiffWindowSource,
+  m: M,
+): Promise<boolean> {
+  const opened = await openDiffPopout(
+    threadRef,
+    source,
+    () => import("./components/diffWindow/diffWindowPopout"),
+  ).catch(() => false);
+  if (!opened) toastManager.add({ type: "error", title: m(msg("Could not open the diff window")) });
+  return opened;
+}
+
 /**
  * For the chat a thread pop-out shows: closes the window and shows its thread in the main window,
  * which comes to the front. Null in the main window, which has nowhere to return to.
@@ -30,7 +51,8 @@ export function useReturnToMainWindow(): (() => void) | null {
   // In a pop-out this is the pop-out's router, which brings the main window forward.
   const navigate = useNavigate();
   const threadRef = useThreadPopoutStore(
-    (state) => state.popouts.find((popout) => popout.window === view)?.threadRef,
+    (state) =>
+      state.popouts.find((popout) => popout.window === view && !isDiffPopout(popout))?.threadRef,
   );
   if (threadRef === undefined) return null;
   return () => {

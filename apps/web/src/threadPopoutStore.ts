@@ -1,4 +1,5 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
@@ -8,7 +9,7 @@ import { isElectron } from "./env";
 import { readAppliedThemeCss, subscribeThemeCss } from "./themeCss";
 import { trackPenPresses } from "./lib/pressPointer";
 
-export interface ThreadPopout {
+interface PopoutWindow {
   readonly key: string;
   /** The window's name, which is how the desktop app finds it. */
   readonly name: string;
@@ -18,10 +19,28 @@ export interface ThreadPopout {
   readonly chat: HTMLElement;
   /** Where the chat's menus, popovers, tooltips and dialogs mount. */
   readonly popups: HTMLElement;
-  /** The chat, which `openThreadPopout` loads before it lists the window. */
-  readonly ChatView: typeof import("./components/ChatView").default;
   readonly stopMirroringStyles: () => void;
 }
+
+export interface ThreadPopout extends PopoutWindow {
+  /** The chat, which `openThreadPopout` loads before it lists the window. */
+  readonly ChatView: typeof import("./components/ChatView").default;
+}
+
+export interface DiffPopout extends PopoutWindow {
+  readonly DiffWindowView: typeof import("./components/diffWindow/DiffWindowView").DiffWindowView;
+}
+
+export type DiffWindowSource =
+  | "thread"
+  | {
+      readonly kind: "thread" | "pull-request";
+      readonly environmentId: ScopedThreadRef["environmentId"];
+      readonly reference: PullRequestRef;
+    };
+
+export const isDiffPopout = (popout: ThreadPopout | DiffPopout): popout is DiffPopout =>
+  "DiffWindowView" in popout;
 
 /**
  * Threads shown in their own window. The window is an empty document this page draws into, so a
@@ -31,15 +50,15 @@ export interface ThreadPopout {
  * background page, which would freeze the pop-outs it draws. The desktop app keeps its page running.
  */
 export const useThreadPopoutStore = create<{
-  readonly popouts: ReadonlyArray<ThreadPopout>;
+  readonly popouts: ReadonlyArray<ThreadPopout | DiffPopout>;
   /**
    * The quote each pop-out last went to, by thread key. The main window keeps a quote in its URL;
    * a pop-out must leave that URL alone.
    */
   readonly citations: Readonly<Record<string, ThreadPopoutCitation>>;
-  /** The pop-out the user last worked in, by thread key; null when that is the main window. */
+  readonly diffSources: Readonly<Record<string, DiffWindowSource>>;
   readonly workingKey: string | null;
-}>(() => ({ popouts: [], citations: {}, workingKey: null }));
+}>(() => ({ popouts: [], citations: {}, diffSources: {}, workingKey: null }));
 
 export interface ThreadPopoutCitation {
   readonly citation: AssistantCitation;
@@ -53,12 +72,17 @@ export const threadPopoutsSupported = isElectron;
 // moment. A fresh name for each pop-out always makes a new window.
 let openedPopouts = 0;
 
-function findThreadPopout(threadRef: ScopedThreadRef): ThreadPopout | undefined {
-  const key = scopedThreadKey(threadRef);
+const diffPopoutKey = (threadRef: ScopedThreadRef) => `diff:${scopedThreadKey(threadRef)}`;
+
+function findPopout(key: string): ThreadPopout | DiffPopout | undefined {
   return useThreadPopoutStore.getState().popouts.find((popout) => popout.key === key);
 }
 
-export function useThreadPopout(threadRef: ScopedThreadRef | null): ThreadPopout | undefined {
+function findThreadPopout(threadRef: ScopedThreadRef): PopoutWindow | undefined {
+  return findPopout(scopedThreadKey(threadRef));
+}
+
+export function useThreadPopout(threadRef: ScopedThreadRef | null): PopoutWindow | undefined {
   const key = threadRef === null ? null : scopedThreadKey(threadRef);
   return useThreadPopoutStore((state) => state.popouts.find((popout) => popout.key === key));
 }
@@ -67,7 +91,7 @@ export function useThreadPopout(threadRef: ScopedThreadRef | null): ThreadPopout
  * The pop-out the user is working in, if it is not the main window. The app's dialogs and toasts
  * are hosted once, in the main window's tree; they draw in this window so the user sees them.
  */
-export function useWorkingThreadPopout(): ThreadPopout | undefined {
+export function useWorkingThreadPopout(): ThreadPopout | DiffPopout | undefined {
   return useThreadPopoutStore((state) =>
     state.popouts.find((popout) => popout.key === state.workingKey),
   );
@@ -105,7 +129,7 @@ export function showThreadPopoutCitation(
 }
 
 /** The pop-out that has the keyboard, if one does. */
-export function focusedThreadPopout(): ThreadPopout | undefined {
+export function focusedThreadPopout(): PopoutWindow | undefined {
   return useThreadPopoutStore
     .getState()
     .popouts.find((popout) => popout.window.document.hasFocus());
@@ -124,7 +148,11 @@ export function focusedClipboard(): Clipboard {
  * by itself.
  */
 export function revealThreadPopout(threadRef: ScopedThreadRef): boolean {
-  const popout = findThreadPopout(threadRef);
+  return revealPopout(scopedThreadKey(threadRef));
+}
+
+function revealPopout(key: string): boolean {
+  const popout = findPopout(key);
   if (popout) void window.desktopBridge?.revealThreadPopout(popout.name);
   return popout !== undefined;
 }
@@ -268,8 +296,61 @@ export async function openThreadPopout(
   // here makes Rolldown move the main page's modules into extra eagerly loaded chunks.
   loadChat: () => Promise<typeof import("./components/threadPopoutChat")>,
 ): Promise<boolean> {
-  if (revealThreadPopout(threadRef)) return true;
-  const key = scopedThreadKey(threadRef);
+  return openPopout(
+    scopedThreadKey(threadRef),
+    "t3-thread-popout",
+    threadRef,
+    loadChat,
+    (chat) => ({
+      ChatView: chat.ChatView,
+    }),
+  );
+}
+
+export async function openDiffPopout(
+  threadRef: ScopedThreadRef,
+  source: DiffWindowSource,
+  loadDiffWindow: () => Promise<typeof import("./components/diffWindow/diffWindowPopout")>,
+): Promise<boolean> {
+  if (revealDiffPopout(threadRef, source)) return true;
+  showDiffPopoutSource(threadRef, source);
+  return openPopout(
+    diffPopoutKey(threadRef),
+    "t3-diff-popout",
+    threadRef,
+    loadDiffWindow,
+    ({ DiffWindowView }) => ({ DiffWindowView }),
+  );
+}
+
+export function showDiffPopoutSource(threadRef: ScopedThreadRef, source: DiffWindowSource): void {
+  useThreadPopoutStore.setState((state) => ({
+    diffSources: { ...state.diffSources, [diffPopoutKey(threadRef)]: source },
+  }));
+}
+
+export function revealDiffPopout(threadRef: ScopedThreadRef, source: DiffWindowSource): boolean {
+  if (!revealPopout(diffPopoutKey(threadRef))) return false;
+  showDiffPopoutSource(threadRef, source);
+  return true;
+}
+
+export function closeDiffPopout(threadRef: ScopedThreadRef): void {
+  closePopout(diffPopoutKey(threadRef));
+}
+
+async function openPopout<
+  Loaded extends { readonly ensurePierreIconSprite: (target: Document) => void },
+>(
+  key: string,
+  namePrefix: string,
+  threadRef: ScopedThreadRef,
+  load: () => Promise<Loaded>,
+  contentOf: (
+    loaded: Loaded,
+  ) => Pick<ThreadPopout, "ChatView"> | Pick<DiffPopout, "DiffWindowView">,
+): Promise<boolean> {
+  if (revealPopout(key)) return true;
   // A second request for the same thread can arrive while the first one waits.
   if (opening.has(key)) return true;
   opening.add(key);
@@ -284,7 +365,7 @@ export async function openThreadPopout(
   cancelPendingOpens.add(cancel);
   try {
     openedPopouts += 1;
-    const name = `t3-thread-popout:${openedPopouts}`;
+    const name = `${namePrefix}:${openedPopouts}`;
     await window.desktopBridge?.allowThreadPopout(name);
     if (cancelled) return true;
     const child = window.open("about:blank", name, "popup");
@@ -306,25 +387,22 @@ export async function openThreadPopout(
     // must not load under Suspense instead: React holds a suspended tree back for a moment before
     // it shows it, and the composer's editor is destroyed when its first render is not shown at
     // once.
-    const ready = await Promise.race([
-      Promise.all([loadChat(), stylesLoaded(child.document)]),
-      closed,
-    ]);
+    const ready = await Promise.race([Promise.all([load(), stylesLoaded(child.document)]), closed]);
     if (ready === "closed" || cancelled || child.closed) return true;
     // The chat's file icons point at a sprite, which they find only in their own document.
     ready[0].ensurePierreIconSprite(child.document);
-    const popout: ThreadPopout = {
+    const popout: ThreadPopout | DiffPopout = {
       key,
       name,
       threadRef,
       window: child,
       chat: createPopoutContainer(child.document),
       popups: createPopoutContainer(child.document),
-      ChatView: ready[0].ChatView,
       stopMirroringStyles,
+      ...contentOf(ready[0]),
     };
     // The user closing the window returns the thread to the main window.
-    child.addEventListener("pagehide", () => closeThreadPopout(threadRef));
+    child.addEventListener("pagehide", () => closePopout(key));
     watchMainWindowFocus();
     child.addEventListener("focus", () => useThreadPopoutStore.setState({ workingKey: key }));
     // A new window opens in front, but the user can leave it while the chat loads.
@@ -346,18 +424,24 @@ export async function openThreadPopout(
 /** Closes every pop-out. Nothing draws into them once the part of the app that does is gone. */
 export function closeAllThreadPopouts(): void {
   for (const cancel of cancelPendingOpens) cancel();
-  for (const popout of useThreadPopoutStore.getState().popouts) closeThreadPopout(popout.threadRef);
+  for (const popout of useThreadPopoutStore.getState().popouts) closePopout(popout.key);
 }
 
 /** Closes the thread's window, which returns the thread to the main window. */
 export function closeThreadPopout(threadRef: ScopedThreadRef): void {
-  const popout = findThreadPopout(threadRef);
+  closePopout(scopedThreadKey(threadRef));
+}
+
+function closePopout(key: string): void {
+  const popout = findPopout(key);
   if (!popout) return;
   useThreadPopoutStore.setState((state) => {
     const { [popout.key]: _citation, ...citations } = state.citations;
+    const { [popout.key]: _source, ...diffSources } = state.diffSources;
     return {
       popouts: state.popouts.filter((entry) => entry !== popout),
       citations,
+      diffSources,
       workingKey: state.workingKey === popout.key ? null : state.workingKey,
     };
   });

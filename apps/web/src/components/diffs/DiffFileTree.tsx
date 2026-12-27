@@ -18,6 +18,7 @@ import {
   setAllDirectoriesExpanded,
   subscribeOncePerTask,
 } from "../files/fileTreeExpansion";
+import statusCss from "./diffWindowStatus.css?inline";
 import { Button } from "../ui/button";
 import {
   buildDiffFileTreeUpdates,
@@ -41,6 +42,7 @@ interface DiffFileTreeProps {
   readonly selectedPath?: string | null;
   readonly revealRequestId?: number;
   readonly ariaLabel: string;
+  readonly squareStatusIcons?: boolean;
   readonly headerAccessory?: ReactNode;
   readonly footer?: ReactNode;
   readonly className?: string;
@@ -53,6 +55,7 @@ export function DiffFileTree({
   selectedPath = null,
   revealRequestId = 0,
   ariaLabel,
+  squareStatusIcons,
   headerAccessory,
   footer,
   className,
@@ -103,7 +106,9 @@ export function DiffFileTree({
     paths: [],
     search: false,
     sort: ordering.sort,
-    unsafeCSS: PIERRE_TREE_UNSAFE_CSS,
+    unsafeCSS: squareStatusIcons
+      ? PIERRE_TREE_UNSAFE_CSS + "\n" + statusCss
+      : PIERRE_TREE_UNSAFE_CSS,
   });
   // The folders shown under expansionKey that already have their saved state applied.
   const appliedDirectories = useRef<{ key: string; paths: ReadonlySet<string> } | null>(null);

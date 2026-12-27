@@ -219,6 +219,7 @@ import { render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { DiffWindowCommitForm } from "../diffWindow/DiffWindowCommitForm";
 import { GitActionsControl } from "../GitActionsControl";
 import { PopoverCreateHandle } from "../ui/popover";
 import { toastManager } from "../ui/toast";
@@ -477,6 +478,51 @@ it("names the Changes row's line counts in words for screen readers", async () =
 
   const changes = page.getByRole("button", { name: /^Changes/ });
   await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
+});
+
+it("restores the diff window message and file selection after reopening the checkout", async () => {
+  const folder = "/work/window-draft";
+  using _fixture = setup({
+    workspaceRoot: folder,
+    folder,
+    repo: { currentBranch: "feature", refs: [] },
+    workingTree: { insertions: 2, deletions: 0, files: ["now.txt", "later.txt"] },
+  });
+  const windowForm = (
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <GitActionsControl
+        target={{ key: folder, cwd: folder, name: "repo" }}
+        threadRef={threadRef}
+        showActions={false}
+        showChanges={false}
+        commitFormActive
+        renderCommitForm={(form) => (
+          <DiffWindowCommitForm
+            form={form}
+            query=""
+            diffFiles={[
+              { path: "now.txt", status: "modified" },
+              { path: "later.txt", status: "added" },
+            ]}
+            selectedPath={null}
+            onSelectFile={() => {}}
+          />
+        )}
+      />
+    </RegistryContext.Provider>
+  );
+  const message = page.getByPlaceholder("Leave empty to auto-generate");
+  const later = page.getByRole("checkbox", { name: "Include later.txt" });
+  await using screen = await render(windowForm);
+  await later.click();
+  await message.fill("Keep the selection");
+  await screen.unmount();
+  await using _returned = await render(windowForm);
+  await expect.element(message).toHaveValue("Keep the selection");
+  await expect.element(later).not.toBeChecked();
+  await expect.element(page.getByRole("checkbox", { name: "Include now.txt" })).toBeChecked();
+  await message.fill("");
+  await later.click();
 });
 
 it("keeps the message and left-out files of a commit that fails after you left the folder", async () => {

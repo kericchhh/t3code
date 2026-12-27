@@ -25,10 +25,13 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { useListBottomPadding } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
+import type { ReviewRenderableFile } from "./reviewModel.ts";
+import { ReviewFileStatus } from "./reviewOneFile.tsx";
 
 export interface ChangedInspectorFile {
   readonly id: string;
   readonly path: string;
+  readonly changeType: ReviewRenderableFile["changeType"];
   readonly additions: number;
   readonly deletions: number;
 }
@@ -38,6 +41,7 @@ type Rows = {
     readonly file: ChangedInspectorFile;
     readonly viewed: boolean;
     readonly selected: boolean;
+    readonly showStatus: boolean;
   };
 };
 
@@ -85,6 +89,7 @@ function ChangedFileRow(props: Rows["file"]) {
             </Text>
           ) : null}
         </View>
+        {props.showStatus ? <ReviewFileStatus changeType={file.changeType} /> : null}
         <Text fontSize={12} fontWeight="semibold" color={theme.online}>{`+${file.additions}`}</Text>
         <Text fontSize={12} fontWeight="semibold" color={theme.danger}>{`−${file.deletions}`}</Text>
         {props.viewed ? <Icon name="checkmark.circle.fill" size={16} color={theme.online} /> : null}
@@ -105,6 +110,7 @@ export function ChangedFilesInspectorPane(props: {
   readonly files: ReadonlyArray<ChangedInspectorFile>;
   readonly viewedIds: ReadonlySet<string>;
   readonly selectedFileId?: string | null;
+  readonly showStatus: boolean;
   readonly onSelectFile: (fileId: string) => void;
 }) {
   const theme = useTheme();
@@ -127,6 +133,8 @@ export function ChangedFilesInspectorPane(props: {
             left.data.file.path === right.data.file.path &&
             left.data.file.additions === right.data.file.additions &&
             left.data.file.deletions === right.data.file.deletions &&
+            left.data.file.changeType === right.data.file.changeType &&
+            left.data.showStatus === right.data.showStatus &&
             left.data.viewed === right.data.viewed &&
             left.data.selected === right.data.selected,
         },
@@ -141,10 +149,11 @@ export function ChangedFilesInspectorPane(props: {
         file,
         viewed: props.viewedIds.has(file.id),
         selected: props.selectedFileId === file.id,
+        showStatus: props.showStatus,
       },
     }));
     rows.replaceData(items);
-  }, [props.files, props.viewedIds, props.selectedFileId, rows]);
+  }, [props.files, props.viewedIds, props.selectedFileId, props.showStatus, rows]);
 
   const subtitle = m(
     msg`${plural(

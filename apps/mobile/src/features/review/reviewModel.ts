@@ -12,8 +12,8 @@ import { mSource, msg, plural, part } from "gt-react-native";
 
 import type { MessageResolver } from "../../i18n/messages";
 
-export type ReviewSectionKind = "turn" | "working-tree" | "branch-range";
-export type ReviewGitSectionKind = Exclude<ReviewSectionKind, "turn">;
+export type ReviewSectionKind = "turn" | "working-tree" | "branch-range" | "commit";
+export type ReviewGitSectionKind = Exclude<ReviewSectionKind, "turn" | "commit">;
 type ReviewGitSource = ReviewDiffPreviewSource & { readonly kind: ReviewGitSectionKind };
 
 const CHANGES_SECTION_ID = "git:branch-range";
@@ -40,7 +40,7 @@ export interface ReviewSectionItem {
   readonly isLoading: boolean;
   readonly files?: ReviewDiffPreviewSource["files"];
   readonly truncated?: boolean;
-  readonly source?: ReviewGitSource;
+  readonly source?: ReviewDiffPreviewSource;
   /** Set when a turn's patch spans more than one folder. */
   readonly repositoryGroups?: ReadonlyArray<ReviewRepositoryGroup>;
   /** Repositories the turn changed that have nothing recorded before it to compare with. */
@@ -796,7 +796,7 @@ export function applyReviewDiffMetadata(
   previewDiff: ReviewParsedDiff,
   selectedSection:
     | (Pick<ReviewSectionItem, "files" | "truncated"> & {
-        readonly source?: Pick<ReviewGitSource, "diffHash">;
+        readonly source?: Pick<ReviewDiffPreviewSource, "diffHash">;
       })
     | null,
   resolve: MessageResolver = mSource,

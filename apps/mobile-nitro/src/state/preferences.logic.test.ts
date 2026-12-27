@@ -59,6 +59,7 @@ describe("decodePreferences", () => {
       terminalFontSize: 12.5,
       followUpBehavior: "queue",
       reviewDefaultSection: "latest-turn",
+      reviewOneFile: true,
       composerEnterBehavior: "newline",
       projectGroupingMode: "repository_path",
       sidebarThreadGroupTint: true,

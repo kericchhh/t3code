@@ -19,7 +19,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
 } from "@t3tools/contracts/auth";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   PullRequestAction,
@@ -136,7 +136,7 @@ import { PullRequestsUnavailableState } from "./PullRequestsUnavailableState";
 import type { PullRequestAgentSelectionInput } from "./PullRequestCodeTab";
 import { openOnHostLabel } from "./pullRequestLinkContextMenu";
 import { PullRequestMarkdownContext } from "./PullRequestMarkdown";
-import { pullRequestMarkdownExtensions } from "./pullRequestMarkdown.logic";
+import { pullRequestMarkdownContext } from "./pullRequestMarkdown.logic";
 import { PullRequestComposer } from "./PullRequestComposer";
 import { PullRequestSummaryTab } from "./PullRequestSummaryTab";
 import { PullRequestTimelineTab } from "./PullRequestTimelineTab";
@@ -176,7 +176,6 @@ import {
   type PullRequestCodeReveal,
   type PullRequestFinding,
   shouldLoadPullRequestActivity,
-  shouldRefreshPullRequestActivity,
   shouldRefreshPullRequestActivityRead,
   PULL_REQUEST_COMMENT_ORDER_STORAGE_KEY,
   PullRequestCommentOrderSchema,
@@ -356,26 +355,6 @@ function resolvePullRequestReference(
       };
 }
 
-// Takes the fields, not the detail: the detail is rebuilt whenever any of its queries changes
-// state, and a new context value re-renders every markdown block in the panel.
-function pullRequestMarkdownContext(
-  provider: string | null,
-  url: string | null,
-  repository: string | null,
-  threadRef: ScopedThreadRef | null,
-  projectId: ProjectId,
-) {
-  return {
-    extensions: pullRequestMarkdownExtensions(
-      provider === null || url === null ? null : { provider, url },
-    ),
-    lineBreaks: sourceControlClients.find(provider ?? "")?.hardLineBreaks ?? false,
-    threadRef,
-    repository,
-    projectId,
-  };
-}
-
 function pullRequestStackReference(
   detail: Pick<PullRequestDetail, "url" | "capabilities"> | null,
   reference: PullRequestRef,
@@ -544,7 +523,7 @@ export function PullRequestDetailPanel({
     activityQuery,
     activity,
     sharedSummary,
-    coreDetail,
+    activityRevalidations,
     detail,
     observedAt,
   } = usePullRequestDetail(environmentId, reference, matchingListEntry, { loadActivity });
@@ -864,34 +843,6 @@ export function PullRequestDetailPanel({
   const shownHeadSha = seenHead.sha ?? detail?.headSha;
   const unseenHeadSha =
     detail?.state === "open" && detail.headSha !== shownHeadSha ? detail.headSha : undefined;
-  const [activityRevision, setActivityRevision] = useState<{
-    readonly key: string;
-    readonly updatedAt: string;
-  } | null>(null);
-  const [activityRevalidations, setActivityRevalidations] = useState(0);
-  const coreUpdatedAt = coreDetail?.updatedAt ?? null;
-  if (
-    loadActivity &&
-    coreUpdatedAt !== null &&
-    (activityRevision?.key !== tabScopeKey || activityRevision.updatedAt !== coreUpdatedAt)
-  ) {
-    const next = { key: tabScopeKey, updatedAt: coreUpdatedAt };
-    if (!shouldRefreshPullRequestActivity(activityRevision, next)) {
-      setActivityRevision(next);
-    } else if (!activityQuery.isPending) {
-      // Interrupting a mutation's activity refresh can leave SWR displaying stale data.
-      setActivityRevision(next);
-      setActivityRevalidations((count) => count + 1);
-      setRefreshToken((token) => token + 1);
-    }
-  }
-  const revalidateActivity = useEffectEvent(() => {
-    if (loadActivity) activityQuery.refresh();
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes the activity query after commit when render counts a new detail revision
-  useEffect(() => {
-    if (activityRevalidations > 0) revalidateActivity();
-  }, [activityRevalidations]);
   useLiveRefresh(
     () => {
       detailQuery.refresh();
@@ -2561,7 +2512,7 @@ export function PullRequestDetailPanel({
                     {...(canFixFindings ? { onFixFinding: startFixFinding } : {})}
                     {...(attachTarget === null ? {} : { onAddToChat: addCommentToChat })}
                     onRefresh={refreshDetail}
-                    refreshToken={refreshToken}
+                    refreshToken={refreshToken + activityRevalidations}
                     backgroundRefreshToken={turnRefresh ?? 0}
                     revealRequest={codeRevealRequest}
                     revealUrl={tab === "code" ? revealUrl : undefined}
